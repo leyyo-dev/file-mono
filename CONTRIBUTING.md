@@ -1,0 +1,46 @@
+# Contributing
+
+A Leyyo monorepo (the leyyo `mon` rules). Its packages live in `workspaces/<folder>` and version
+on their own; the root `workspaces` field lists them in build order. The developer tools (bump,
+commit, publish, banner, generate) come from the global leyyo CLI (`npm i -g @leyyo/cli-runner`);
+nothing a CI runs needs it.
+
+## Dependencies
+
+- `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket` and `@leyyo/sql` come from
+  the registry; they are peer dependencies of the packages that use them, and dev dependencies
+  for their own tests. The packages of this repository are linked with `"*"`.
+- Inside this repository packages resolve to their source through the `@leyyo/file-mono`
+  condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
+  Every Leyyo monorepo has its own condition, so packages of another one resolve to their `dist/`.
+
+## Code
+
+English, JSDoc on every export, `.ts` extensions in relative imports, `import type`, full
+strictness, no `any`, standard TC39 decorators, `@leyyo/core` imported first. FQNs come from each
+package's `src/namespace.ts` (`leyyo.file.chunked` for `@leyyo/file-chunked`), never typed by hand:
+`@ErrorDef(FQN, { ... })` adds the class name, `FQN.of('X')` names anything else. The validators
+of `@leyyo/file-upload` and the keys of `@leyyo/file-probe` keep their `leyyo.bucket.*` names
+from leyyo/bucket-mono, where they were made.
+
+## Tests
+
+- Vitest; tests live in each package's `test/` folder as `*.test.ts`, named by their id
+  (`[file-t12] ...`, numbers from `commands/next-id.cjs` of leyyo/common-mono).
+- The tests of `@leyyo/file-upload` and `@leyyo/file-probe` keep the `bucket-t…` ids they had in
+  leyyo/bucket-mono; numbers never change.
+- `describe`/`test` are imported from `vitest`; assertions use `node:assert`.
+- Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-chunked/testing/suite`;
+  the test file attaches the HTTP server and the uploaders (only the application attaches).
+- Servers of the docker catalog run when their keys are set: `SQL_POSTGRES_*` (my-postgres) for
+  the SQL store, `BUCKET_MINIO_*` (my-minio) for a target bucket.
+- Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
+
+## Before committing
+
+`npm run check` must pass. Packages version on their own: every commit raises the version of
+each package it changes and leaves the others as they are. Stage the files (`git add`), then
+`leyyo commit "<message>"` raises the build number of the changed packages when needed
+(`leyyo bump minor -w <workspace>` and the like for a bigger step). The pre-commit hook
+(`leyyo guard`) refuses a commit that leaves a changed package at its version in `HEAD` or moves
+the version of a package that did not change.

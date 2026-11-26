@@ -1,0 +1,26 @@
+{
+  "leyyo.file.chunked.ChunkedUploadState": {
+    "uploading": "Uploading",
+    "completing": "Completing",
+    "done": "Done"
+  },
+  "leyyo.file.chunked.ChunkedFileForm": {
+    "bucket": "In the bucket",
+    "buffer": "In memory",
+    "path": "In a temp file"
+  },
+  "leyyo.file.chunked.error": {
+    "ChunkMediaTypeError": "A chunk is sent as application/offset+octet-stream",
+    "ChunkPastLengthError": "The chunk ends past the length {{lengthBytes}} of the upload",
+    "ChunkTooLargeError": "A chunk may have at most {{limitBytes}} bytes",
+    "ChunkedUploadBusyError": "The chunked upload is being completed",
+    "ChunkedUploadLimitError": "At most {{limit}} chunked uploads may run at once per caller",
+    "ChunkedUploadNotFoundError": "The chunked upload was not found",
+    "ChunkedUploadTooLargeError": "An upload may have at most {{maxSizeBytes}} bytes",
+    "TusVersionUnsupportedError": "Tus-Resumable {{version}} is not supported; the server speaks 1.0.0",
+    "UploadLengthInvalidError": "Upload-Length must be a whole number of bytes",
+    "UploadMetadataInvalidError": "Upload-Metadata is not valid",
+    "UploadOffsetInvalidError": "Upload-Offset must be a whole number of bytes",
+    "UploadOffsetMismatchError": "Upload-Offset {{given}} does not match the offset {{offset}} of the upload"
+  }
+}

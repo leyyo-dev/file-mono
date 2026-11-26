@@ -1,0 +1,372 @@
+import { container, DeveloperError, Token } from '@leyyo/core';
+import type {
+  ChunkStore,
+  ChunkWrite,
+  ChunkedUploadRecord,
+  ChunkedUploadState,
+} from '@leyyo/file-chunked';
+import { SqlBase, SqlQueryError, sqls, type SqlExecutor } from '@leyyo/sql';
+import { DIALECTS, type Dialect } from './dialects.ts';
+
+/** Options of `sqlChunkStore`. */
+export interface SqlChunkStoreOptions {
+  /**
+   * Creates the tables and their indexes whenever the store opens. Without it a missing table
+   * stops the start; the statements are in the README (`chunked_uploads`, `chunked_upload_parts`).
+   */
+  readonly shouldCreateTables?: boolean;
+}
+
+/** A SQL connection, given by its name in `sqls`, a DI token or the object itself (`prv.6.3`). */
+export type SqlRef = string | Token<SqlBase> | SqlBase;
+
+/** Whether the value is a SQL connection. */
+const isSql = (value: unknown): value is SqlBase => value instanceof SqlBase;
+
+/** The columns of `chunked_uploads`, in the order `create` writes them. */
+const COLUMNS = [
+  'id',
+  'uploader',
+  'route',
+  'owner',
+  'caller_key',
+  'length_bytes',
+  'offset_bytes',
+  'metadata',
+  'raw_metadata',
+  'state',
+  'created_at_ms',
+  'expires_at_ms',
+  'claimed_until_ms',
+  'last_start_bytes',
+  'last_digest',
+] as const;
+
+type Row = Record<(typeof COLUMNS)[number], unknown>;
+
+/** A number of a `BIGINT` column, which some libraries give as text. */
+const numberOf = (value: unknown): number => Number(value);
+
+/** An optional number. */
+const optionalNumber = (value: unknown): number | undefined =>
+  value === null || value === undefined ? undefined : Number(value);
+
+/** An optional text. */
+const optionalText = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
+/**
+ * The store of chunked uploads on a SQL connection of `@leyyo/sql`: the sessions in
+ * `chunked_uploads`, the chunks in `chunked_upload_parts` (one row each, `BYTEA` / `BLOB`). A
+ * chunk is appended in one transaction with the conditional move of the offset, so of two calls
+ * at the same offset one wins and the other writes nothing.
+ */
+class SqlChunkStore implements ChunkStore {
+  private readonly _ref: SqlRef;
+  private readonly _shouldCreateTables: boolean;
+  private _db: SqlBase | undefined;
+  private _dialect: Dialect | undefined;
+
+  constructor(ref: SqlRef, options: SqlChunkStoreOptions) {
+    this._ref = ref;
+    this._shouldCreateTables = options.shouldCreateTables ?? false;
+  }
+
+  get name(): string {
+    return `sql:${this._db?.name ?? (typeof this._ref === 'string' ? this._ref : '?')}`;
+  }
+
+  get maxChunkBytes(): number {
+    return this._connect().d.maxChunkBytes;
+  }
+
+  /**
+   * Resolves the connection and makes or checks the tables.
+   * @throws {DeveloperError} `leyyo.file.chunked.sql.not-found`, `.wrong-kind`,
+   * `.unsupported-database`, `.missing-table`.
+   */
+  async open(): Promise<void> {
+    const { db, d } = this._connect();
+    if (this._shouldCreateTables) {
+      for (const statement of d.ddl) {
+        await db.execute(statement);
+      }
+      return;
+    }
+    try {
+      await this._run(db, `SELECT ${COLUMNS.join(', ')} FROM chunked_uploads WHERE 1 = 0`, []);
+      await this._run(
+        db,
+        'SELECT upload_id, start_bytes, data FROM chunked_upload_parts WHERE 1 = 0',
+        [],
+      );
+    } catch (e) {
+      if (e instanceof SqlQueryError) {
+        throw DeveloperError.from(e, 'The tables of chunked uploads are missing or lack columns', {
+          $code: 'leyyo.file.chunked.sql.missing-table',
+          database: db.name,
+          hint: 'The store reads and writes chunked_uploads and chunked_upload_parts; it does not create them unless asked.',
+          fix: "Create them with the statements of the README, or sqlChunkStore('main', { shouldCreateTables: true }).",
+        });
+      }
+      throw e;
+    }
+  }
+
+  async create(record: ChunkedUploadRecord): Promise<void> {
+    const { db } = this._connect();
+    const values = [
+      record.id,
+      record.uploader,
+      record.route,
+      record.owner ?? null,
+      record.callerKey,
+      record.lengthBytes,
+      record.offsetBytes,
+      JSON.stringify(record.metadata),
+      record.rawMetadata ?? null,
+      record.state,
+      record.createdAtMs,
+      record.expiresAtMs,
+      record.claimedUntilMs ?? null,
+      record.lastStartBytes ?? null,
+      record.lastDigest ?? null,
+    ];
+    const marks = values.map((_, index) => `{${String(index + 1)}}`).join(', ');
+    await this._run(
+      db,
+      `INSERT INTO chunked_uploads (${COLUMNS.join(', ')}) VALUES (${marks})`,
+      values,
+    );
+  }
+
+  async find(id: string): Promise<ChunkedUploadRecord | undefined> {
+    const { db } = this._connect();
+    const { rows } = await this._run(
+      db,
+      `SELECT ${COLUMNS.join(', ')} FROM chunked_uploads WHERE id = {1}`,
+      [id],
+    );
+    const row = rows[0] as Row | undefined;
+    return row === undefined ? undefined : this._recordOf(row);
+  }
+
+  async countActive(callerKey: string, nowMs: number): Promise<number> {
+    const { db } = this._connect();
+    const { rows } = await this._run(
+      db,
+      "SELECT COUNT(*) AS n FROM chunked_uploads WHERE caller_key = {1} AND state = 'uploading' AND expires_at_ms > {2}",
+      [callerKey, nowMs],
+    );
+    return numberOf((rows[0] as { n?: unknown } | undefined)?.n ?? 0);
+  }
+
+  async append(id: string, write: ChunkWrite): Promise<boolean> {
+    const { db } = this._connect();
+    const end = write.startBytes + write.bytes.length;
+    return db.transaction(async (tx) => {
+      const moved = await this._run(
+        tx,
+        'UPDATE chunked_uploads SET offset_bytes = {1}, expires_at_ms = {2}, last_start_bytes = {3}, ' +
+          "last_digest = {4} WHERE id = {5} AND offset_bytes = {3} AND state = 'uploading'",
+        [end, write.expiresAtMs, write.startBytes, write.digest, id],
+      );
+      if (moved.affected !== 1) {
+        return false;
+      }
+      // A row left at this start by a write that lost its offset is replaced.
+      await this._run(
+        tx,
+        'DELETE FROM chunked_upload_parts WHERE upload_id = {1} AND start_bytes = {2}',
+        [id, write.startBytes],
+      );
+      await this._run(
+        tx,
+        'INSERT INTO chunked_upload_parts (upload_id, start_bytes, data) VALUES ({1}, {2}, {3})',
+        [id, write.startBytes, write.bytes],
+      );
+      return true;
+    });
+  }
+
+  async claim(id: string, nowMs: number, untilMs: number): Promise<boolean> {
+    const { db } = this._connect();
+    const { affected } = await this._run(
+      db,
+      "UPDATE chunked_uploads SET state = 'completing', claimed_until_ms = {1} WHERE id = {2} " +
+        "AND offset_bytes = length_bytes AND (state = 'uploading' OR " +
+        "(state = 'completing' AND (claimed_until_ms IS NULL OR claimed_until_ms <= {3})))",
+      [untilMs, id, nowMs],
+    );
+    return affected === 1;
+  }
+
+  async release(id: string): Promise<void> {
+    const { db } = this._connect();
+    await this._run(
+      db,
+      "UPDATE chunked_uploads SET state = 'uploading', claimed_until_ms = NULL WHERE id = {1}",
+      [id],
+    );
+  }
+
+  async finish(id: string, expiresAtMs: number): Promise<void> {
+    const { db } = this._connect();
+    await db.transaction(async (tx) => {
+      await this._run(
+        tx,
+        "UPDATE chunked_uploads SET state = 'done', claimed_until_ms = NULL, expires_at_ms = {1} WHERE id = {2}",
+        [expiresAtMs, id],
+      );
+      await this._run(tx, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
+    });
+  }
+
+  /**
+   * One chunk at a time, by the next start, so a large upload never sits in memory.
+   * @yields {Uint8Array} A chunk.
+   */
+  async *chunks(id: string): AsyncIterable<Uint8Array> {
+    const { db, d } = this._connect();
+    let from = -1;
+    for (;;) {
+      const { rows } = await this._run(
+        db,
+        'SELECT start_bytes, data FROM chunked_upload_parts WHERE upload_id = {1} AND start_bytes > {2} ' +
+          'ORDER BY start_bytes LIMIT 1',
+        [id, from],
+      );
+      const row = rows[0] as { start_bytes: unknown; data: unknown } | undefined;
+      if (row === undefined) {
+        return;
+      }
+      from = numberOf(row.start_bytes);
+      yield d.bytesOf(row.data);
+    }
+  }
+
+  async remove(id: string): Promise<void> {
+    const { db } = this._connect();
+    await db.transaction(async (tx) => {
+      await this._run(tx, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
+      await this._run(tx, 'DELETE FROM chunked_uploads WHERE id = {1}', [id]);
+    });
+  }
+
+  async expired(nowMs: number, limit: number): Promise<readonly string[]> {
+    const { db } = this._connect();
+    const { rows } = await this._run(
+      db,
+      'SELECT id FROM chunked_uploads WHERE expires_at_ms <= {1} ORDER BY expires_at_ms LIMIT {2}',
+      [nowMs, limit],
+    );
+    return rows.map((r) => String((r as { id: unknown }).id));
+  }
+
+  /** A record of a row. */
+  private _recordOf(row: Row): ChunkedUploadRecord {
+    const metadata: Record<string, string> = {};
+    const parsed = JSON.parse(String(row.metadata)) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') {
+        Object.defineProperty(metadata, key, { value, enumerable: true });
+      }
+    }
+    return {
+      id: String(row.id),
+      uploader: String(row.uploader),
+      route: String(row.route),
+      owner: optionalText(row.owner),
+      callerKey: String(row.caller_key),
+      lengthBytes: numberOf(row.length_bytes),
+      offsetBytes: numberOf(row.offset_bytes),
+      metadata,
+      rawMetadata: optionalText(row.raw_metadata),
+      state: String(row.state) as ChunkedUploadState,
+      createdAtMs: numberOf(row.created_at_ms),
+      expiresAtMs: numberOf(row.expires_at_ms),
+      claimedUntilMs: optionalNumber(row.claimed_until_ms),
+      lastStartBytes: optionalNumber(row.last_start_bytes),
+      lastDigest: optionalText(row.last_digest),
+    };
+  }
+
+  /** Runs a statement written with `{n}` markers. */
+  private _run(
+    executor: SqlExecutor,
+    sql: string,
+    values: readonly unknown[],
+  ): ReturnType<SqlExecutor['execute']> {
+    const rendered = this._connect().d.render(sql, values);
+    return executor.execute(rendered.sql, rendered.params);
+  }
+
+  /**
+   * The connection of the reference and the dialect of its database, resolved once.
+   * @throws {DeveloperError} `leyyo.file.chunked.sql.unsupported-database` and those of `_resolve`.
+   */
+  private _connect(): { readonly db: SqlBase; readonly d: Dialect } {
+    if (this._db !== undefined && this._dialect !== undefined) {
+      return { db: this._db, d: this._dialect };
+    }
+    const db = this._resolve();
+    const dialect = DIALECTS[db.tech];
+    if (dialect === undefined) {
+      const supported = Object.keys(DIALECTS).join(', ');
+      throw new DeveloperError(
+        'leyyo.file.chunked.sql.unsupported-database',
+        `The SQL store of chunked uploads supports ${supported}, not ${db.tech}`,
+        {
+          database: db.name,
+          tech: db.tech,
+          hint: `The store writes SQL of its own per database; it has it for ${supported} only.`,
+          fix: 'Give a connection of a supported database.',
+        },
+      );
+    }
+    this._db = db;
+    this._dialect = dialect;
+    return { db, d: dialect };
+  }
+
+  /** The connection of the reference (`prv.6.3`). */
+  private _resolve(): SqlBase {
+    const ref = this._ref;
+    if (typeof ref === 'string') {
+      const found = sqls.find(ref);
+      if (found === undefined) {
+        throw new DeveloperError(
+          'leyyo.file.chunked.sql.not-found',
+          `No SQL connection is named "${ref}"; attach it before the application starts`,
+          {
+            name: ref,
+            hint: 'A name is looked up in the pool of SQL connections (sqls) when the store opens.',
+            fix: `Create the connection with the name "${ref}" (e.g. SqlPostgres.named('${ref}').configure(...)), or pass the connection itself.`,
+          },
+        );
+      }
+      return found;
+    }
+    const value: unknown = ref instanceof Token ? container.get(ref) : ref;
+    if (!isSql(value)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.sql.wrong-kind',
+        'The store of chunked uploads takes a SQL connection',
+        {
+          given: typeof value,
+          hint: 'sqlChunkStore takes a connection of @leyyo/sql: its name in sqls, its token or the object.',
+          fix: "sqlChunkStore('main'), or the connection .attach() returned.",
+        },
+      );
+    }
+    return value;
+  }
+}
+
+/**
+ * The store of chunked uploads on a SQL connection, given by name, token or object (`prv.6.3`):
+ * `ChunkedUploader.create().store(sqlChunkStore('main', { shouldCreateTables: true })).attach()`.
+ */
+export function sqlChunkStore(ref: SqlRef, options: SqlChunkStoreOptions = {}): ChunkStore {
+  return new SqlChunkStore(ref, options);
+}

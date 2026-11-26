@@ -1,0 +1,411 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  BaseError,
+  errorHeaders,
+  logger,
+  parseInput,
+  ValidationError,
+  type HandlerContext,
+} from '@leyyo/core';
+import { fileProber } from '@leyyo/file-probe';
+import {
+  HTTP_REQUEST,
+  HTTP_RESPONSE,
+  type HttpRequest,
+  type HttpResponseControl,
+} from '@leyyo/server';
+import { chunkAssembler, type AssemblyTarget, type Written } from './assembler.ts';
+import type { ChunkedFileForm } from './chunked-file-form.ts';
+import type { ChunkedRoute } from './chunked-upload.ts';
+import { chunkedUploaders, type ChunkedUploader } from './chunked-uploader.ts';
+import { ChunkMediaTypeError } from './errors/chunk-media-type.error.ts';
+import { ChunkPastLengthError } from './errors/chunk-past-length.error.ts';
+import { ChunkTooLargeError } from './errors/chunk-too-large.error.ts';
+import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
+import { ChunkedUploadLimitError } from './errors/chunked-upload-limit.error.ts';
+import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.error.ts';
+import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
+import { TusVersionUnsupportedError } from './errors/tus-version-unsupported.error.ts';
+import { UploadOffsetMismatchError } from './errors/upload-offset-mismatch.error.ts';
+import type { ChunkedUploadRecord } from './store.ts';
+import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
+
+const log = logger.named('leyyo.file.chunked.UploadFlow');
+
+/** One call of a route: what every step needs. */
+interface Call extends AssemblyTarget {
+  readonly ctx: HandlerContext;
+  readonly route: ChunkedRoute;
+  readonly uploader: ChunkedUploader;
+  readonly request: HttpRequest;
+  readonly response: HttpResponseControl;
+  /** `Class.member`, the route an upload belongs to. */
+  readonly routeKey: string;
+  readonly owner: string | undefined;
+  readonly form: ChunkedFileForm;
+  readonly handler: () => Promise<unknown>;
+}
+
+/** A chunk as it came: where it starts, its size and its SHA-256. */
+interface SentChunk {
+  readonly offset: number;
+  readonly length: number;
+  readonly digest: string;
+}
+
+/**
+ * The tus protocol over the routes of `@ChunkedUpload`: creation, the offset, chunks,
+ * termination, expiry and the completion that hands the file to the handler.
+ * @see https://tus.io/protocols/resumable-upload
+ */
+class UploadFlow {
+  /** Runs one call of a route; every answer carries `Tus-Resumable`, errors too. */
+  async run(
+    ctx: HandlerContext,
+    route: ChunkedRoute,
+    handler: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const call = this._callOf(ctx, route, handler);
+    call.response.setHeader('Tus-Resumable', TUS_VERSION);
+    try {
+      this._checkVersion(call.request);
+      switch (call.request.method) {
+        case 'POST':
+          return await this._create(call);
+        case 'PATCH':
+          return await this._patch(call);
+        case 'DELETE':
+          return await this._terminate(call);
+        case 'GET':
+        case 'PUT':
+          // GET and HEAD (the router answers HEAD with the GET route); no PUT route is made.
+          return await this._head(call);
+      }
+    } catch (e) {
+      throw errorHeaders.set(BaseError.cast(e), { 'Tus-Resumable': TUS_VERSION });
+    }
+  }
+
+  /** The parts of a call. */
+  private _callOf(ctx: HandlerContext, route: ChunkedRoute, handler: () => Promise<unknown>): Call {
+    const uploader = chunkedUploaders.get(route.uploader);
+    return {
+      ctx,
+      route,
+      uploader,
+      request: ctx.get(HTTP_REQUEST),
+      response: ctx.get(HTTP_RESPONSE),
+      routeKey: `${ctx.host.name}.${ctx.member}`,
+      owner: route.owner(ctx),
+      form: route.options.as ?? (uploader.hasTarget ? 'bucket' : 'path'),
+      keyOf: route.options.keyOf,
+      handler,
+    };
+  }
+
+  /**
+   * Every request but `OPTIONS` names the version: `Tus-Resumable: 1.0.0`.
+   * @throws {TusVersionUnsupportedError} 412, with `Tus-Version`.
+   */
+  private _checkVersion(request: HttpRequest): void {
+    const version = request.headers['tus-resumable'];
+    if (version !== TUS_VERSION) {
+      throw errorHeaders.set(new TusVersionUnsupportedError({ version: version ?? '' }), {
+        'Tus-Version': TUS_VERSION,
+      });
+    }
+  }
+
+  /** `POST`: checks what the client declares and starts an upload; 201 with its `Location`. */
+  private async _create(call: Call): Promise<unknown> {
+    const { request, response, route, uploader } = call;
+    const lengthBytes = tusHeaders.length(request.headers['upload-length']);
+    if (lengthBytes > route.maxSizeBytes) {
+      throw errorHeaders.set(new ChunkedUploadTooLargeError({ maxSizeBytes: route.maxSizeBytes }), {
+        'Tus-Max-Size': String(route.maxSizeBytes),
+      });
+    }
+    const metadata = tusHeaders.metadata(request.headers['upload-metadata']);
+    this._checkDeclared(route, metadata.values, lengthBytes);
+    const nowMs = Date.now();
+    const callerKey = call.owner ?? `ip:${request.ip ?? 'unknown'}`;
+    const { maxActivePerCaller } = uploader.settings;
+    if ((await uploader.store.countActive(callerKey, nowMs)) >= maxActivePerCaller) {
+      throw new ChunkedUploadLimitError({ limit: maxActivePerCaller });
+    }
+    const record: ChunkedUploadRecord = {
+      id: randomBytes(24).toString('base64url'),
+      uploader: uploader.name,
+      route: call.routeKey,
+      owner: call.owner,
+      callerKey,
+      lengthBytes,
+      offsetBytes: 0,
+      metadata: metadata.values,
+      rawMetadata: metadata.raw,
+      state: 'uploading',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + uploader.settings.expiresInMs,
+    };
+    await uploader.store.create(record);
+    response.setStatus(201);
+    // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
+    response.setHeader('Tus-Version', TUS_VERSION);
+    response.setHeader('Tus-Extension', TUS_EXTENSIONS);
+    response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));
+    response.setHeader('Location', `${request.path.replace(/\/+$/, '')}/${record.id}`);
+    response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
+    response.setHeader('Upload-Offset', '0');
+    if (lengthBytes === 0) {
+      // An empty upload is complete at once; the answer stays the creation's.
+      const result = await this._complete(call, record);
+      response.setStatus(201);
+      return result;
+    }
+    return undefined;
+  }
+
+  /**
+   * Runs the declared rules on `{ name, mediaType, sizeBytes }`.
+   * @throws {ValidationError} 422.
+   */
+  private _checkDeclared(
+    route: ChunkedRoute,
+    metadata: Readonly<Record<string, string>>,
+    sizeBytes: number,
+  ): void {
+    const declared = route.options.rules?.declared;
+    if (declared === undefined) {
+      return;
+    }
+    const input: Record<string, unknown> = { sizeBytes };
+    const name = metadata['filename'] ?? metadata['name'];
+    const mediaType = metadata['filetype'] ?? metadata['type'];
+    if (name !== undefined) {
+      input['name'] = name;
+    }
+    if (mediaType !== undefined) {
+      input['mediaType'] = mediaType;
+    }
+    parseInput(input, declared);
+  }
+
+  /** `HEAD` (and `GET`): where the upload stands. */
+  private async _head(call: Call): Promise<unknown> {
+    const record = await this._find(call);
+    const { response } = call;
+    response.setStatus(200);
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Upload-Offset', String(record.offsetBytes));
+    response.setHeader('Upload-Length', String(record.lengthBytes));
+    response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
+    if (record.rawMetadata !== undefined) {
+      response.setHeader('Upload-Metadata', record.rawMetadata);
+    }
+    return undefined;
+  }
+
+  /** `DELETE`: removes the upload and its chunks; 204. */
+  private async _terminate(call: Call): Promise<unknown> {
+    const record = await this._find(call);
+    if (record.state === 'completing' && (record.claimedUntilMs ?? 0) > Date.now()) {
+      throw new ChunkedUploadBusyError();
+    }
+    await call.uploader.store.remove(record.id);
+    call.response.setStatus(204);
+    return undefined;
+  }
+
+  /**
+   * `PATCH`: appends a chunk at the offset; the last one completes the upload and answers what
+   * the handler returns. A repeat of the last chunk (the client lost the answer) is answered
+   * again without writing it twice.
+   */
+  private async _patch(call: Call): Promise<unknown> {
+    const { request, route, uploader } = call;
+    const type = (request.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase();
+    if (type !== CHUNK_MEDIA_TYPE) {
+      throw new ChunkMediaTypeError({ contentType: type ?? '' });
+    }
+    const offset = tusHeaders.offset(request.headers['upload-offset']);
+    const record = await this._find(call);
+    const bytes = request.body instanceof Uint8Array ? request.body : new Uint8Array(0);
+    const limitBytes = route.options.chunkSizeBytes;
+    if (bytes.length > limitBytes) {
+      throw new ChunkTooLargeError({ limitBytes });
+    }
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    if (offset !== record.offsetBytes) {
+      return this._repeat(call, record, { offset, length: bytes.length, digest });
+    }
+    if (record.state !== 'uploading') {
+      return this._settled(call, record);
+    }
+    if (offset + bytes.length > record.lengthBytes) {
+      throw new ChunkPastLengthError({ lengthBytes: record.lengthBytes });
+    }
+    if (bytes.length === 0) {
+      return record.offsetBytes === record.lengthBytes
+        ? this._complete(call, record)
+        : this._accepted(call, record);
+    }
+    const expiresAtMs = Date.now() + uploader.settings.expiresInMs;
+    const isAppended = await uploader.store.append(record.id, {
+      startBytes: offset,
+      bytes,
+      digest,
+      expiresAtMs,
+    });
+    if (!isAppended) {
+      // Another call moved the offset first.
+      const now = await this._find(call);
+      return this._repeat(call, now, { offset, length: bytes.length, digest });
+    }
+    const next: ChunkedUploadRecord = {
+      ...record,
+      offsetBytes: offset + bytes.length,
+      expiresAtMs,
+      lastStartBytes: offset,
+      lastDigest: digest,
+    };
+    return next.offsetBytes === next.lengthBytes
+      ? this._complete(call, next)
+      : this._accepted(call, next);
+  }
+
+  /**
+   * A chunk at another offset: the repeat of the last chunk is answered as it was (an upload
+   * whose handler failed is completed again), anything else is 409.
+   */
+  private async _repeat(
+    call: Call,
+    record: ChunkedUploadRecord,
+    { offset, length, digest }: SentChunk,
+  ): Promise<unknown> {
+    const isRepeat =
+      record.lastStartBytes === offset &&
+      record.lastDigest === digest &&
+      offset + length === record.offsetBytes;
+    if (!isRepeat) {
+      throw new UploadOffsetMismatchError({ given: offset, offset: record.offsetBytes });
+    }
+    if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
+      return this._complete(call, record);
+    }
+    return this._settled(call, record);
+  }
+
+  /** An upload that takes no more chunks: done answers its offset, completing is 423. */
+  private _settled(call: Call, record: ChunkedUploadRecord): Promise<unknown> {
+    if (record.state === 'completing') {
+      throw new ChunkedUploadBusyError();
+    }
+    return this._accepted(call, record);
+  }
+
+  /** 204 with the offset and the expiry. */
+  private _accepted(call: Call, record: ChunkedUploadRecord): Promise<unknown> {
+    call.response.setStatus(204);
+    call.response.setHeader('Upload-Offset', String(record.offsetBytes));
+    call.response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
+    return Promise.resolve(undefined);
+  }
+
+  /**
+   * The upload of the address, when the caller may see it: its route, its owner, not expired.
+   * @throws {ChunkedUploadNotFoundError} 404.
+   */
+  private async _find(call: Call): Promise<ChunkedUploadRecord> {
+    const id = call.request.params['uploadId'] ?? '';
+    const record = id === '' ? undefined : await call.uploader.store.find(id);
+    if (
+      record?.route !== call.routeKey ||
+      (record.owner !== undefined && record.owner !== call.owner)
+    ) {
+      throw new ChunkedUploadNotFoundError();
+    }
+    if (record.expiresAtMs <= Date.now()) {
+      await call.uploader.store.remove(record.id);
+      throw new ChunkedUploadNotFoundError();
+    }
+    return record;
+  }
+
+  /**
+   * Completes an upload whose every byte arrived, in one call of all the pods: puts the chunks
+   * together (target bucket, buffer or temp file), checks the content rules, hands the file to the
+   * handler. A failed rule removes the file and the upload (422); a failed handler removes the
+   * file and gives the upload back, so a repeat of the last chunk completes it again.
+   */
+  private async _complete(call: Call, record: ChunkedUploadRecord): Promise<unknown> {
+    const { uploader } = call;
+    const nowMs = Date.now();
+    if (
+      !(await uploader.store.claim(record.id, nowMs, nowMs + uploader.settings.completionLeaseMs))
+    ) {
+      throw new ChunkedUploadBusyError();
+    }
+    let written: Written | undefined;
+    let isDone = false;
+    // Set when the content broke its rules (a property: the catch below reads it).
+    const stage: { isRefused: boolean } = { isRefused: false };
+    try {
+      written = await chunkAssembler.assemble(call, record, fileProber.headBytes);
+      const probe = await fileProber.probe(written.head, written.sizeBytes);
+      let checked: unknown;
+      try {
+        checked = await this._checkContent(call, record, written);
+      } catch (e) {
+        stage.isRefused = e instanceof ValidationError;
+        throw e;
+      }
+      const file = chunkAssembler.fileOf(call, record, written, { probe, checked });
+      call.ctx.$leyyo.setInput(file);
+      const result = await call.handler();
+      await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs);
+      isDone = true;
+      call.response.setStatus(result === undefined ? 204 : 200);
+      call.response.setHeader('Upload-Offset', String(record.lengthBytes));
+      log.debug('upload completed', { uploader: uploader.name, route: call.routeKey });
+      return result;
+    } catch (e) {
+      if (stage.isRefused) {
+        // The content broke its rules: a retry gives the same bytes, so the upload is gone.
+        await uploader.store.remove(record.id);
+      } else {
+        await uploader.store.release(record.id);
+      }
+      throw e;
+    } finally {
+      if (written !== undefined) {
+        await chunkAssembler.cleanUp(call, written, isDone);
+      }
+    }
+  }
+
+  /**
+   * Runs the content rules, when the route has them.
+   * @throws {ValidationError} 422.
+   */
+  private async _checkContent(
+    call: Call,
+    record: ChunkedUploadRecord,
+    written: Written,
+  ): Promise<unknown> {
+    const content = call.route.options.rules?.content;
+    if (content === undefined) {
+      return undefined;
+    }
+    const name = record.metadata['filename'] ?? record.metadata['name'];
+    const source = {
+      head: written.head,
+      sizeBytes: written.sizeBytes,
+      ...(name === undefined ? {} : { name }),
+      ...chunkAssembler.sourceOf(call, written),
+    };
+    return fileProber.check(content, source, call.route.options.probe ?? {});
+  }
+}
+
+/** The tus protocol of the routes of `@ChunkedUpload`. */
+export const uploadFlow = new UploadFlow();

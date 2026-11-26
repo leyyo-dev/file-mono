@@ -1,0 +1,54 @@
+# Use cases
+
+## Large uploads that survive a cut (2026-11-26)
+
+**Situation.** The workshop of Velo uploads videos of a repair, a few hundred MB each, from a
+tablet on a shaky Wi-Fi. A cut at 90% must not start the upload again, the next chunk may reach
+another pod, and the file must be checked (an MP4, not too long) before the workshop's record
+points to it.
+
+**In NestJS.** There is no built-in. Teams wire `@tus/server` (tus-node-server) by hand into the
+Express or Fastify instance under Nest, outside its guards, pipes and filters, and configure its
+`FileStore` or `S3Store` themselves; or they take multer, which buffers a whole file per request
+and cannot resume. Checking the declared type and size before the bytes, the owner of an upload,
+the limits per caller and the cleanup of abandoned uploads are written by hand.
+
+**What Leyyo offers.** `@ChunkedUpload({ chunkSizeBytes, maxSizeBytes, rules })` of
+`@leyyo/file-chunked` on a controller method speaks tus 1.0, so the front end uses tus-js-client
+or Uppy. The routes run the controller's security; the sessions and chunks live in the database
+of `ChunkedUploader.create().store(sqlChunkStore('main')).target('videos').attach()`, so any pod
+takes the next chunk; the declared rules run at the creation and the content rules
+(`fileProber.check`) at the end; the handler gets the finished file once (a key in an
+S3-compatible bucket, the bytes, or a temp file) and its answer goes to the client.
+
+**What it brings.** Resumable uploads with the same security, rules, errors and texts as every
+other route, no second server inside the service, and nothing in a pod's memory between chunks.
+
+**file-u44** file-t4, file-t5, file-t6, file-t11, file-t12, file-t13, file-t14, file-t15, file-t16, file-t19, file-t20
+**file-e45** file-t8, file-t17 — the last chunk sent again after a lost answer is answered again, never stored or handed over twice
+**file-e46** file-t6, file-t21 — after a cut the client asks with HEAD and goes on from the offset, on any pod
+**file-d47** file-t28 — a chunkSizeBytes over the server's bodyLimitBytes stops the start instead of failing every PATCH with 413
+
+## One upload rule, checked before and after the bytes (2026-11-26)
+
+**Situation.** An avatar must be a PNG, JPEG or WebP, at most 5 MB, square and at least 128
+pixels wide. The client declares a type and a size before it sends anything; the declaration may
+lie (an HTML page named `avatar.png`), so the content has to be checked again once it arrived.
+
+**In NestJS.** `FileTypeValidator` and `MaxFileSizeValidator` of `ParseFilePipe` check a file that
+Multer already holds in memory or on disk, the type from the declared MIME type (magic bytes only
+in newer versions, through `file-type`); image dimensions, a ban list and checking a declaration
+before any byte arrives are written by hand.
+
+**What Leyyo offers.** `@IsFileName`, `@MediaTypeIn` (allow and ban lists with wildcards, ban
+wins) and `@ImageDimensions` of `@leyyo/file-upload` check plain values, so the DTO of the start
+and the DTO of the content share them; `fileProber.probe(head, sizeBytes)` of
+`@leyyo/file-probe` reads the real type from the magic bytes and the image size from the header,
+and the same rules check it. Violations carry their own texts (`ImageDimensions#max-width`), on a
+field that holds `{ width, height }` and on a class with those fields alike. `@ChunkedUpload` runs
+both stages on its own (`rules.declared`, `rules.content`).
+
+**What it brings.** A wrong upload is refused before a byte is sent, and a lying one after; the
+rule is written once.
+
+**bucket-u260** bucket-t231, bucket-t232, bucket-t236, bucket-t237, bucket-t241, bucket-t242, bucket-t248, bucket-t251

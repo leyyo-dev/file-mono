@@ -1,0 +1,502 @@
+import { afterAll, beforeAll, describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BaseError, config, Field, Output, provider, type HandlerContext } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
+import type { BucketBase } from '@leyyo/bucket';
+import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
+import { Controller, HTTP_REQUEST, httpServer, type HttpServerProvider } from '@leyyo/server';
+import type { ChunkedFile } from '../../chunked-file.ts';
+import { ChunkedUpload } from '../../chunked-upload.ts';
+import {
+  chunkedUploaders,
+  type ChunkedUploader,
+  type ChunkedUploaderOptions,
+} from '../../chunked-uploader.ts';
+
+/**
+ * What the suite runs on. Only the application attaches (`prv.6.5`), so the test file attaches:
+ * the HTTP server, and the uploaders the suite asks for with a new store of the case each.
+ */
+export interface ChunkedSuiteSetup {
+  /**
+   * Attaches an HTTP server on a free port of `127.0.0.1`:
+   * `() => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach()`.
+   */
+  readonly server: () => HttpServerProvider;
+  /**
+   * Attaches an uploader with a new store of the case and the given options. The suite asks for
+   * `main`, which takes the target bucket of the case when it has one (without it the default
+   * route hands over a temp file), and `limited`, without a target:
+   * `ChunkedUploader.create(name).store(memoryChunkStore()).options(options).attach()`.
+   */
+  readonly uploader: (name: string, options: ChunkedUploaderOptions) => Promise<ChunkedUploader>;
+}
+
+/** The size of a chunk in the suite: 64 KiB. */
+const CHUNK = 65_536;
+
+/** A PNG of one pixel. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** The SHA-256 of bytes, hex. */
+const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+/** An `Upload-Metadata` value: `key base64value` pairs. */
+const metaOf = (values: Readonly<Record<string, string>>): string =>
+  Object.entries(values)
+    .map(([k, v]) => `${k} ${Buffer.from(v).toString('base64')}`)
+    .join(',');
+
+/** The answer of a completed upload, as the handlers of the suite return it. */
+interface Completed {
+  readonly form: string;
+  readonly sizeBytes: number;
+  readonly mediaType: string;
+  readonly sha256: string;
+  readonly name?: string;
+  readonly key?: string;
+}
+
+/**
+ * The shared tests of a store of chunked uploads, over real HTTP (`@leyyo/server-node`) with the
+ * tus protocol: creation, chunks, resuming, wrong offsets, repeats, the limits, the rules, the
+ * owner, termination, expiry and the completion handed to the handler. Run it once per store and
+ * target: `chunkedUploadSuite('sqlite', { store: async () => sqlChunkStore(db, { shouldCreateTables: true }) })`.
+ */
+export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): void {
+  describe(`chunked uploads (${label})`, () => {
+    let base = '';
+    let bucket: BucketBase | undefined;
+    let tempDir = '';
+    let main: ChunkedUploader;
+    const kept: { file?: ChunkedFile; bytes?: Uint8Array; mode?: number } = {};
+    const state = { failNext: false };
+
+    /** The answer of a completed upload. */
+    const answerOf = async (file: ChunkedFile): Promise<Completed> => {
+      let bytes: Uint8Array;
+      if (file.bytes !== undefined) {
+        bytes = file.bytes;
+      } else if (file.path !== undefined) {
+        bytes = readFileSync(file.path);
+        kept.mode = statSync(file.path).mode & 0o777;
+      } else if (bucket !== undefined) {
+        bytes = await bucket.read(file.key ?? '');
+      } else {
+        bytes = new Uint8Array(0);
+      }
+      kept.file = file;
+      kept.bytes = bytes;
+      return {
+        form: file.form,
+        sizeBytes: file.sizeBytes,
+        mediaType: file.mediaType,
+        sha256: sha(bytes),
+        ...(file.name === undefined ? {} : { name: file.name }),
+        ...(file.key === undefined ? {} : { key: file.key }),
+      };
+    };
+
+    const ownerOf = (ctx: HandlerContext): string | undefined =>
+      ctx.get(HTTP_REQUEST).headers['test-user'];
+
+    beforeAll(async () => {
+      tempDir = await mkdtemp(join(tmpdir(), 'leyyo-chunked-suite-'));
+
+      class StartImage {
+        @Field('string') @IsFileName() name!: string;
+        @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
+        @Field('number') sizeBytes!: number;
+      }
+
+      class ImageContent {
+        @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
+        @Field('number') sizeBytes!: number;
+      }
+
+      @Controller({ path: '/uploads' })
+      class UploadController {
+        @ChunkedUpload({
+          path: '/files',
+          chunkSizeBytes: CHUNK,
+          maxSizeBytes: 1_048_576,
+          owner: ownerOf,
+        })
+        @Output('unknown')
+        files(file: ChunkedFile): Promise<Completed> {
+          return answerOf(file);
+        }
+
+        @ChunkedUpload({
+          path: '/images',
+          chunkSizeBytes: CHUNK,
+          rules: { declared: StartImage, content: ImageContent },
+          owner: ownerOf,
+        })
+        @Output('unknown')
+        images(file: ChunkedFile): Promise<Completed> {
+          return answerOf(file);
+        }
+
+        @ChunkedUpload({
+          path: '/buffers',
+          chunkSizeBytes: CHUNK,
+          maxSizeBytes: 1_048_576,
+          as: 'buffer',
+          owner: ownerOf,
+        })
+        @Output('unknown')
+        buffers(file: ChunkedFile): Promise<Completed> {
+          return answerOf(file);
+        }
+
+        @ChunkedUpload({ path: '/paths', chunkSizeBytes: CHUNK, as: 'path', owner: ownerOf })
+        @Output('unknown')
+        async paths(file: ChunkedFile): Promise<Completed> {
+          const answer = await answerOf(file);
+          if (file.metadata['keep'] === 'yes' && file.moveTo !== undefined) {
+            await file.moveTo(join(tempDir, 'kept.bin'));
+          }
+          return answer;
+        }
+
+        @ChunkedUpload({ path: '/flaky', chunkSizeBytes: CHUNK, owner: ownerOf })
+        @Output('unknown')
+        flaky(file: ChunkedFile): Promise<Completed> {
+          if (state.failNext) {
+            state.failNext = false;
+            return Promise.reject(new BaseError('a broken handler'));
+          }
+          return answerOf(file);
+        }
+
+        @ChunkedUpload({
+          path: '/limited',
+          chunkSizeBytes: CHUNK,
+          uploader: 'limited',
+          owner: ownerOf,
+        })
+        @Output('unknown')
+        limited(file: ChunkedFile): Promise<Completed> {
+          return answerOf(file);
+        }
+      }
+
+      config.load({ sources: [testTool.source({})] });
+      const server = setup.server();
+      main = await setup.uploader('main', { tempDir });
+      await setup.uploader('limited', { maxActivePerCaller: 2, tempDir });
+      await chunkedUploaders.start();
+      bucket = main.hasTarget ? main.target : undefined;
+      httpServer.mount({ controllers: [UploadController] });
+      const address = await server.listen();
+      base = `http://127.0.0.1:${String(address.port)}/uploads`;
+    });
+
+    afterAll(async () => {
+      await httpServer.close();
+      httpServer.$testReset();
+      provider.$testClear('http-server');
+      config.$testReset();
+      await chunkedUploaders.stop();
+      chunkedUploaders.$testReset();
+      await rm(tempDir, { recursive: true, force: true });
+    });
+
+    const tus = { 'Tus-Resumable': '1.0.0' };
+
+    /** Creates an upload; the answer and its address. */
+    const create = async (
+      path: string,
+      length: number,
+      meta: Readonly<Record<string, string>> = {},
+      headers: Readonly<Record<string, string>> = {},
+    ): Promise<{ res: Response; url: string }> => {
+      const res = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: {
+          ...tus,
+          'Upload-Length': String(length),
+          ...(Object.keys(meta).length === 0 ? {} : { 'Upload-Metadata': metaOf(meta) }),
+          ...headers,
+        },
+      });
+      const location = res.headers.get('location') ?? '';
+      return { res, url: new URL(location, base).toString() };
+    };
+
+    /** Sends a chunk. */
+    const patch = (
+      url: string,
+      offset: number,
+      bytes: Uint8Array,
+      headers: Readonly<Record<string, string>> = {},
+    ): Promise<Response> =>
+      fetch(url, {
+        method: 'PATCH',
+        headers: {
+          ...tus,
+          'Content-Type': 'application/offset+octet-stream',
+          'Upload-Offset': String(offset),
+          ...headers,
+        },
+        body: bytes,
+      });
+
+    /** Asks where an upload stands. */
+    const head = (url: string, headers: Readonly<Record<string, string>> = {}): Promise<Response> =>
+      fetch(url, { method: 'HEAD', headers: { ...tus, ...headers } });
+
+    /** Sends every chunk of `bytes` from `from`; the answer of the last. */
+    const sendAll = async (
+      url: string,
+      bytes: Uint8Array,
+      from = 0,
+      headers: Readonly<Record<string, string>> = {},
+    ): Promise<Response> => {
+      let res: Response | undefined;
+      for (let offset = from; offset < bytes.length; offset += CHUNK) {
+        res = await patch(url, offset, bytes.subarray(offset, offset + CHUNK), headers);
+        if (res.status >= 300) {
+          return res;
+        }
+      }
+      assert.ok(res !== undefined, 'no chunk was sent');
+      return res;
+    };
+
+    test('[file-t4] a creation answers 201 with the address, the expiry and the tus headers', async () => {
+      const { res, url } = await create('/files', 1000, { filename: 'a.bin' });
+      assert.equal(res.status, 201);
+      assert.match(url, /\/uploads\/files\/[A-Za-z0-9_-]{32}$/);
+      assert.equal(res.headers.get('tus-resumable'), '1.0.0');
+      assert.equal(res.headers.get('tus-max-size'), '1048576');
+      assert.match(res.headers.get('tus-extension') ?? '', /termination/);
+      assert.ok(Date.parse(res.headers.get('upload-expires') ?? '') > Date.now());
+      const at = await head(url);
+      assert.equal(at.status, 200);
+      assert.equal(at.headers.get('upload-offset'), '0');
+      assert.equal(at.headers.get('upload-length'), '1000');
+      assert.equal(at.headers.get('cache-control'), 'no-store');
+      assert.equal(at.headers.get('upload-metadata'), metaOf({ filename: 'a.bin' }));
+    });
+
+    test('[file-t5] chunks in order complete the upload; the handler gets the file and its answer is the last answer', async () => {
+      const bytes = randomBytes(CHUNK * 3 + 1234);
+      const { url } = await create('/files', bytes.length, { filename: 'data.bin' });
+      const res = await sendAll(url, bytes);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('upload-offset'), String(bytes.length));
+      const answer = (await res.json()) as Completed;
+      assert.equal(answer.sha256, sha(bytes));
+      assert.equal(answer.sizeBytes, bytes.length);
+      assert.equal(answer.name, 'data.bin');
+      assert.equal(answer.form, bucket === undefined ? 'path' : 'bucket');
+      if (bucket !== undefined) {
+        assert.equal(answer.key, url.split('/').at(-1));
+      }
+    });
+
+    test('[file-t6] a cut upload resumes from the offset HEAD tells, on any call', async () => {
+      const bytes = randomBytes(CHUNK * 2 + 10);
+      const { url } = await create('/files', bytes.length);
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK))).status, 204);
+      const at = await head(url);
+      const offset = Number(at.headers.get('upload-offset'));
+      assert.equal(offset, CHUNK);
+      const res = await sendAll(url, bytes, offset);
+      assert.equal(res.status, 200);
+      assert.equal(((await res.json()) as Completed).sha256, sha(bytes));
+    });
+
+    test('[file-t7] a chunk at a wrong offset answers 409 and changes nothing', async () => {
+      const bytes = randomBytes(CHUNK * 2);
+      const { url } = await create('/files', bytes.length);
+      const ahead = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(ahead.status, 409);
+      assert.equal(ahead.headers.get('tus-resumable'), '1.0.0');
+      assert.equal(
+        ((await ahead.json()) as { name: string }).name,
+        'leyyo.file.chunked.UploadOffsetMismatchError',
+      );
+      assert.equal((await head(url)).headers.get('upload-offset'), '0');
+    });
+
+    test('[file-t8] a repeat of the last chunk is answered again and never written twice', async () => {
+      const bytes = randomBytes(CHUNK * 2);
+      const { url } = await create('/files', bytes.length);
+      const first = bytes.subarray(0, CHUNK);
+      assert.equal((await patch(url, 0, first)).status, 204);
+      const again = await patch(url, 0, first);
+      assert.equal(again.status, 204);
+      assert.equal(again.headers.get('upload-offset'), String(CHUNK));
+      const other = await patch(url, 0, randomBytes(CHUNK));
+      assert.equal(other.status, 409);
+      const last = bytes.subarray(CHUNK);
+      assert.equal((await patch(url, CHUNK, last)).status, 200);
+      const repeat = await patch(url, CHUNK, last);
+      assert.equal(repeat.status, 204);
+      assert.equal(repeat.headers.get('upload-offset'), String(bytes.length));
+    });
+
+    test('[file-t9] a chunk over chunkSizeBytes is 413, past the length 400, of another type 415, without Tus-Resumable 412', async () => {
+      const { url } = await create('/files', CHUNK + 10);
+      assert.equal((await patch(url, 0, randomBytes(CHUNK + 1))).status, 413);
+      const { url: small } = await create('/files', 10);
+      assert.equal((await patch(small, 0, randomBytes(11))).status, 400);
+      const typed = await patch(url, 0, randomBytes(10), { 'Content-Type': 'text/plain' });
+      assert.equal(typed.status, 415);
+      const old = await fetch(url, { method: 'HEAD', headers: { 'Tus-Resumable': '0.2.2' } });
+      assert.equal(old.status, 412);
+      assert.equal(old.headers.get('tus-version'), '1.0.0');
+      assert.equal((await head(url)).headers.get('upload-offset'), '0');
+    });
+
+    test('[file-t10] a creation over maxSizeBytes is 413 with Tus-Max-Size; a deferred length or wrong metadata is 400', async () => {
+      const big = await create('/files', 1_048_577);
+      assert.equal(big.res.status, 413);
+      assert.equal(big.res.headers.get('tus-max-size'), '1048576');
+      const deferred = await fetch(`${base}/files`, {
+        method: 'POST',
+        headers: { ...tus, 'Upload-Defer-Length': '1' },
+      });
+      assert.equal(deferred.status, 400);
+      for (const metadata of ['a b c', 'a !!!', 'a YQ==,a Yg==', 'a,b c']) {
+        const res = await fetch(`${base}/files`, {
+          method: 'POST',
+          headers: { ...tus, 'Upload-Length': '10', 'Upload-Metadata': metadata },
+        });
+        assert.equal(res.status, 400, metadata);
+      }
+    });
+
+    test('[file-t11] the declared rules refuse a creation before a byte is sent', async () => {
+      const wrong = await create('/images', PNG.length, {
+        filename: 'a.html',
+        filetype: 'text/html',
+      });
+      assert.equal(wrong.res.status, 422);
+      assert.equal(wrong.res.headers.get('location'), null);
+      const named = await create('/images', PNG.length, {
+        filename: '../a.png',
+        filetype: 'image/png',
+      });
+      assert.equal(named.res.status, 422);
+      const fine = await create('/images', PNG.length, {
+        filename: 'a.png',
+        filetype: 'image/png',
+      });
+      assert.equal(fine.res.status, 201);
+      const res = await patch(fine.url, 0, PNG);
+      assert.equal(res.status, 200);
+      assert.equal(((await res.json()) as Completed).mediaType, 'image/png');
+    });
+
+    test('[file-t12] content that breaks the rules is removed with its upload and answers 422', async () => {
+      const lie = Buffer.from('<html><script>alert(1)</script></html>');
+      const { url } = await create('/images', lie.length, {
+        filename: 'a.png',
+        filetype: 'image/png',
+      });
+      const res = await patch(url, 0, lie);
+      assert.equal(res.status, 422);
+      assert.equal((await head(url)).status, 404);
+      if (bucket !== undefined) {
+        assert.equal(await bucket.exists(url.split('/').at(-1) ?? ''), false);
+      }
+    });
+
+    test('[file-t13] a termination removes the upload: 204, then 404', async () => {
+      const { url } = await create('/files', CHUNK * 2);
+      assert.equal((await patch(url, 0, randomBytes(CHUNK))).status, 204);
+      const res = await fetch(url, { method: 'DELETE', headers: tus });
+      assert.equal(res.status, 204);
+      assert.equal((await head(url)).status, 404);
+      assert.equal((await patch(url, CHUNK, randomBytes(CHUNK))).status, 404);
+    });
+
+    test('[file-t14] an expired upload is swept with its chunks and answers 404', async () => {
+      const { url } = await create('/files', CHUNK * 2);
+      assert.equal((await patch(url, 0, randomBytes(CHUNK))).status, 204);
+      const removed = await main.sweep(Date.now() + main.settings.expiresInMs + 1);
+      assert.ok(removed >= 1);
+      assert.equal((await head(url)).status, 404);
+    });
+
+    test('[file-t15] only the caller who started an upload sees it; another gets 404', async () => {
+      const ada = { 'test-user': 'ada' };
+      const { url } = await create('/files', CHUNK * 2, {}, ada);
+      assert.equal((await head(url, ada)).status, 200);
+      assert.equal((await head(url, { 'test-user': 'kemal' })).status, 404);
+      assert.equal((await head(url)).status, 404);
+      assert.equal((await patch(url, 0, randomBytes(CHUNK), { 'test-user': 'kemal' })).status, 404);
+      assert.equal((await patch(url, 0, randomBytes(CHUNK), ada)).status, 204);
+      const other = await fetch(url.replace('/files/', '/buffers/'), {
+        method: 'HEAD',
+        headers: { ...tus, ...ada },
+      });
+      assert.equal(other.status, 404);
+    });
+
+    test('[file-t16] a caller with maxActivePerCaller uploads running gets 429 for one more', async () => {
+      const user = { 'test-user': `u-${randomBytes(4).toString('hex')}` };
+      assert.equal((await create('/limited', 100, {}, user)).res.status, 201);
+      assert.equal((await create('/limited', 100, {}, user)).res.status, 201);
+      const third = await create('/limited', 100, {}, user);
+      assert.equal(third.res.status, 429);
+      assert.equal(
+        (await create('/limited', 100, {}, { 'test-user': 'someone-else' })).res.status,
+        201,
+      );
+    });
+
+    test('[file-t17] a failed handler gives the upload back: the repeat of the last chunk completes it again', async () => {
+      const bytes = randomBytes(CHUNK + 100);
+      const { url } = await create('/flaky', bytes.length);
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK))).status, 204);
+      state.failNext = true;
+      const failed = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(failed.status, 500);
+      if (bucket !== undefined) {
+        assert.equal(await bucket.exists(url.split('/').at(-1) ?? ''), false);
+      }
+      const again = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(again.status, 200);
+      assert.equal(((await again.json()) as Completed).sha256, sha(bytes));
+    });
+
+    test('[file-t18] an empty upload completes at its creation', async () => {
+      const { res } = await create('/buffers', 0, { filename: 'empty.txt' });
+      assert.equal(res.status, 201);
+      const answer = (await res.json()) as Completed;
+      assert.equal(answer.sizeBytes, 0);
+      assert.equal(answer.form, 'buffer');
+    });
+
+    test('[file-t19] as buffer hands over the bytes; as path a temp file of mode 0600, removed after the call unless moved', async () => {
+      const bytes = randomBytes(CHUNK + 7);
+      const buffered = await create('/buffers', bytes.length);
+      const one = await sendAll(buffered.url, bytes);
+      assert.equal(((await one.json()) as Completed).sha256, sha(bytes));
+      assert.ok(kept.file?.bytes !== undefined);
+      const temp = await create('/paths', bytes.length);
+      const two = await sendAll(temp.url, bytes);
+      assert.equal(((await two.json()) as Completed).form, 'path');
+      const path = (kept.file as ChunkedFile | undefined)?.path ?? '';
+      assert.notEqual(path, '');
+      assert.equal(kept.mode, 0o600);
+      assert.equal(existsSync(path), false);
+      const moved = await create('/paths', bytes.length, { keep: 'yes' });
+      await sendAll(moved.url, bytes);
+      assert.equal(sha(readFileSync(join(tempDir, 'kept.bin'))), sha(bytes));
+    });
+  });
+}

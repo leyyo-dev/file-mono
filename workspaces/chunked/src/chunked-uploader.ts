@@ -1,0 +1,541 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { attachGuard, container, DeveloperError, logger, Token } from '@leyyo/core';
+import type { BucketBase, BucketPool } from '@leyyo/bucket';
+import type { ChunkStore } from './store.ts';
+
+const log = logger.named('leyyo.file.chunked.ChunkedUploader');
+
+/** The package of the pool, for the attach checks. */
+const OWNER = '@leyyo/file-chunked';
+
+/** The default name of an uploader. */
+export const CHUNKED_UPLOADER_DEFAULT_NAME = 'main';
+
+/** A bucket of `@leyyo/bucket`, given by its name in `buckets`, a DI token or the object (`prv.6.3`). */
+export type BucketRef = string | Token<BucketBase> | BucketBase;
+
+/** The settings of an uploader; every one has a default. */
+export interface ChunkedUploaderOptions {
+  /**
+   * How long an upload lives after its last chunk (or its creation) before it and its chunks are
+   * removed: 24 hours by default. Every chunk moves it on.
+   */
+  readonly expiresInMs?: number;
+  /** How long a finished upload is remembered to answer a repeat of its last chunk: 1 hour. */
+  readonly doneKeepMs?: number;
+  /** How many uploads one caller may run at once: 10 by default (429 past it). */
+  readonly maxActivePerCaller?: number;
+  /** How often the expired uploads are removed: every minute by default; `0` only at the start. */
+  readonly sweepIntervalMs?: number;
+  /**
+   * How long one call holds a completion before another may take it (a pod that died while
+   * putting the file together): 10 minutes by default.
+   */
+  readonly completionLeaseMs?: number;
+  /** The folder of the temp files of `as: 'path'`; `<os.tmpdir()>/leyyo-chunked` by default. */
+  readonly tempDir?: string;
+}
+
+/** The settings of an uploader with their defaults. */
+export type ChunkedUploaderSettings = Required<ChunkedUploaderOptions>;
+
+const DEFAULTS: ChunkedUploaderSettings = {
+  expiresInMs: 86_400_000,
+  doneKeepMs: 3_600_000,
+  maxActivePerCaller: 10,
+  sweepIntervalMs: 60_000,
+  completionLeaseMs: 600_000,
+  tempDir: join(tmpdir(), 'leyyo-chunked'),
+};
+
+/** The most uploads one sweep removes before it looks again. */
+const SWEEP_BATCH = 100;
+
+/** A kebab-case name. */
+const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+/**
+ * What a setup gives the uploader it builds.
+ * @internal
+ */
+interface UploaderParts {
+  readonly name: string;
+  readonly store: ChunkStore;
+  readonly target: BucketRef | undefined;
+  readonly settings: ChunkedUploaderSettings;
+}
+
+/**
+ * Where the chunked uploads of a name live: their store (sessions and chunks, shared by every pod)
+ * and, when it has one, the bucket the finished files go to. Created by the application with
+ * `ChunkedUploader.create(name?).store(...).target(...).attach()`; the routes of `@ChunkedUpload`
+ * name it (`uploader`, `main` by default).
+ */
+export class ChunkedUploader {
+  /** The name of the uploader in `chunkedUploaders`. */
+  readonly name: string;
+  /** Where the sessions and the chunks live. */
+  readonly store: ChunkStore;
+  /** The settings with their defaults. */
+  readonly settings: ChunkedUploaderSettings;
+  private readonly _targetRef: BucketRef | undefined;
+  private _target: BucketBase | undefined;
+  private _timer: NodeJS.Timeout | undefined;
+  private _isOpen = false;
+
+  /** @internal */
+  protected constructor(parts: UploaderParts) {
+    this.name = parts.name;
+    this.store = parts.store;
+    this.settings = parts.settings;
+    this._targetRef = parts.target;
+  }
+
+  /** The setup of an uploader, `main` when no name is given. */
+  static create(name: string = CHUNKED_UPLOADER_DEFAULT_NAME): ChunkedUploaderSetup {
+    return new ChunkedUploaderSetup(name, (parts) => new ChunkedUploader(parts));
+  }
+
+  /** Whether the uploader has a target bucket (`.target(...)`). */
+  get hasTarget(): boolean {
+    return this._targetRef !== undefined;
+  }
+
+  /**
+   * The target bucket, resolved when the uploader opened.
+   * @throws {DeveloperError} `leyyo.file.chunked.no-target` without one,
+   * `leyyo.file.chunked.not-open` before `open()`.
+   */
+  get target(): BucketBase {
+    if (this._targetRef === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.no-target',
+        `The chunked uploader "${this.name}" has no target bucket`,
+        {
+          uploader: this.name,
+          hint: 'A route that hands over a key (as: bucket) needs a bucket the finished files go to.',
+          fix: `ChunkedUploader.create('${this.name}').store(...).target('files').attach(), or as: 'buffer' / 'path' on the route.`,
+        },
+      );
+    }
+    if (this._target === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.not-open',
+        `The chunked uploader "${this.name}" is used before it opened`,
+        {
+          uploader: this.name,
+          hint: 'The lifecycle opens the uploaders when the application gets ready (ChunkedUploadHost).',
+          fix: 'await chunkedUploaders.start() in a test, or let the application start.',
+        },
+      );
+    }
+    return this._target;
+  }
+
+  /** Whether `open` ran. */
+  get isOpen(): boolean {
+    return this._isOpen;
+  }
+
+  /**
+   * Resolves the target bucket, opens the store, removes what expired and starts the timer of the
+   * sweep. A second call does nothing.
+   * @throws {DeveloperError} `leyyo.file.chunked.bucket-not-found`,
+   * `leyyo.file.chunked.bucket-wrong-kind`, `leyyo.file.chunked.bucket-missing`, and the errors of
+   * the store's `open`.
+   */
+  async open(): Promise<void> {
+    if (this._isOpen) {
+      return;
+    }
+    if (this._targetRef !== undefined) {
+      this._target = await this._resolveTarget(this._targetRef);
+    }
+    await this.store.open();
+    this._isOpen = true;
+    await this.sweep();
+    const every = this.settings.sweepIntervalMs;
+    if (every > 0) {
+      this._timer = setInterval(() => {
+        this.sweep().catch((e: unknown) => {
+          log.warn('sweep failed', { uploader: this.name, error: e });
+        });
+      }, every);
+      this._timer.unref();
+    }
+  }
+
+  /** Stops the timer of the sweep. */
+  close(): Promise<void> {
+    clearInterval(this._timer);
+    this._timer = undefined;
+    this._isOpen = false;
+    return Promise.resolve();
+  }
+
+  /**
+   * Removes the uploads that expired before `nowMs` (now by default), with their chunks; gives how
+   * many. The timer runs it; a test calls it with a time.
+   */
+  async sweep(nowMs: number = Date.now()): Promise<number> {
+    let removed = 0;
+    for (;;) {
+      const ids = await this.store.expired(nowMs, SWEEP_BATCH);
+      for (const id of ids) {
+        await this.store.remove(id);
+      }
+      removed += ids.length;
+      if (ids.length < SWEEP_BATCH) {
+        break;
+      }
+    }
+    if (removed > 0) {
+      log.info('expired uploads removed', { uploader: this.name, removed });
+    }
+    return removed;
+  }
+
+  /** The bucket of the reference (`prv.6.3`), from `@leyyo/bucket`, an optional peer. */
+  private async _resolveTarget(ref: BucketRef): Promise<BucketBase> {
+    let loaded: { readonly buckets: BucketPool; readonly BucketBase: typeof BucketBase };
+    try {
+      loaded = await import('@leyyo/bucket');
+    } catch (e) {
+      throw DeveloperError.from(
+        e,
+        `The chunked uploader "${this.name}" has a target bucket, but @leyyo/bucket is not installed`,
+        {
+          $code: 'leyyo.file.chunked.bucket-missing',
+          uploader: this.name,
+          hint: 'A target bucket is a connection of @leyyo/bucket, an optional peer of @leyyo/file-chunked.',
+          fix: 'npm i @leyyo/bucket and a driver (@leyyo/bucket-s3, @leyyo/bucket-fs, ...), or leave .target(...) out.',
+        },
+      );
+    }
+    if (typeof ref === 'string') {
+      const found = loaded.buckets.find(ref);
+      if (found === undefined) {
+        throw new DeveloperError(
+          'leyyo.file.chunked.bucket-not-found',
+          `No bucket is named "${ref}"; attach it before the application starts`,
+          {
+            uploader: this.name,
+            name: ref,
+            hint: 'A name is looked up in the pool of buckets (buckets) when the uploader opens.',
+            fix: `Create the bucket with the name "${ref}" (e.g. BucketS3.named('${ref}').configure(...)), or pass the bucket itself.`,
+          },
+        );
+      }
+      return found;
+    }
+    const value: unknown = ref instanceof Token ? container.get(ref) : ref;
+    if (!(value instanceof loaded.BucketBase)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.bucket-wrong-kind',
+        'The target of a chunked uploader is a bucket',
+        {
+          uploader: this.name,
+          given: typeof value,
+          hint: '.target(...) takes a bucket of @leyyo/bucket: its name in buckets, its token or the object.',
+          fix: ".target('files'), or the bucket .attach() returned.",
+        },
+      );
+    }
+    return value;
+  }
+}
+
+/**
+ * The setup of a chunked uploader: `.store(...)` (required), `.target(...)` and `.options(...)`,
+ * each once, then `.attach()`.
+ */
+export class ChunkedUploaderSetup {
+  private readonly _name: string;
+  private readonly _build: (parts: UploaderParts) => ChunkedUploader;
+  private _store: ChunkStore | undefined;
+  private _target: BucketRef | undefined;
+  private _options: ChunkedUploaderOptions | undefined;
+  private _isAttached = false;
+
+  /** @internal */
+  constructor(name: string, build: (parts: UploaderParts) => ChunkedUploader) {
+    if (!NAME.test(name)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.invalid-name',
+        `A chunked uploader is named in kebab-case, not "${name}"`,
+        { name, fix: "ChunkedUploader.create('avatars')" },
+      );
+    }
+    attachGuard.check({ kind: 'chunked uploader', name, owner: OWNER, skipCreator: true });
+    this._name = name;
+    this._build = build;
+    chunkedUploaders.$leyyo.track(this);
+  }
+
+  /** The name the setup attaches under. */
+  get name(): string {
+    return this._name;
+  }
+
+  /** Whether `attach()` ran. */
+  get isAttached(): boolean {
+    return this._isAttached;
+  }
+
+  /**
+   * Where the sessions and the chunks live: `sqlChunkStore('main')` of
+   * `@leyyo/file-chunked-sql`, or `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests.
+   */
+  store(store: ChunkStore): this {
+    this._once('store', this._store);
+    this._store = store;
+    return this;
+  }
+
+  /**
+   * The bucket the finished files go to (`as: 'bucket'` routes): its name in `buckets`, its token
+   * or the object. S3 and every S3-compatible storage, and every other driver of `@leyyo/bucket`.
+   */
+  target(bucket: BucketRef): this {
+    this._once('target', this._target);
+    this._target = bucket;
+    return this;
+  }
+
+  /** The settings: expiry, the limit per caller, the sweep, the temp folder. */
+  options(options: ChunkedUploaderOptions): this {
+    this._once('options', this._options);
+    this._options = options;
+    return this;
+  }
+
+  /**
+   * Builds the uploader and adds it to `chunkedUploaders`.
+   * @throws {DeveloperError} `leyyo.file.chunked.attached`, `leyyo.file.chunked.no-store`,
+   * `leyyo.file.chunked.name-taken`, `leyyo.file.chunked.invalid-option`.
+   */
+  attach(): ChunkedUploader {
+    if (this._isAttached) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.attached',
+        `The chunked uploader "${this._name}" is attached already`,
+        { name: this._name, fix: 'Call .attach() once per setup.' },
+      );
+    }
+    if (this._store === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.no-store',
+        `The chunked uploader "${this._name}" has no store`,
+        {
+          name: this._name,
+          hint: 'The sessions and the chunks live in a database every pod shares; the next chunk may reach another pod.',
+          fix: `ChunkedUploader.create('${this._name}').store(sqlChunkStore('main')).attach()`,
+        },
+      );
+    }
+    const settings = { ...DEFAULTS, ...definedOf(this._options ?? {}) };
+    for (const key of [
+      'expiresInMs',
+      'doneKeepMs',
+      'maxActivePerCaller',
+      'completionLeaseMs',
+    ] as const) {
+      checkCount(this._name, key, settings[key], 1);
+    }
+    checkCount(this._name, 'sweepIntervalMs', settings.sweepIntervalMs, 0);
+    const uploader = this._build({
+      name: this._name,
+      store: this._store,
+      target: this._target,
+      settings,
+    });
+    chunkedUploaders.$leyyo.add(uploader);
+    this._isAttached = true;
+    return uploader;
+  }
+
+  /** Refuses a second call of a setup method. */
+  private _once(method: string, value: unknown): void {
+    if (this._isAttached) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.attached',
+        `.${method}(...) of the chunked uploader "${this._name}" after it was attached`,
+        { name: this._name, method },
+      );
+    }
+    if (value !== undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.setup-repeated',
+        `.${method}(...) of the chunked uploader "${this._name}" is called twice`,
+        {
+          name: this._name,
+          method,
+          hint: 'Every setup method is called once; its options are never merged.',
+          fix: `Call .${method}(...) once, with everything it takes.`,
+        },
+      );
+    }
+  }
+}
+
+/** The fields of an object that are not `undefined`. */
+function definedOf<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** A whole number of at least `min`. */
+function checkCount(name: string, option: string, value: unknown, min: number): void {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) {
+    throw new DeveloperError(
+      'leyyo.file.chunked.invalid-option',
+      `The option ${option} of the chunked uploader "${name}" is a whole number of at least ${String(min)}`,
+      { name, option, fix: `.options({ ${option}: ${String(Math.max(min, 1))} })` },
+    );
+  }
+}
+
+/** The chunked uploaders of the process, by name. */
+export interface ChunkedUploaderPool {
+  /**
+   * The uploader of the name (`main` when none is given).
+   * @throws {DeveloperError} `leyyo.file.chunked.not-found` when there is none.
+   */
+  get(name?: string): ChunkedUploader;
+  /** The uploader of the name, or `undefined`. */
+  find(name?: string): ChunkedUploader | undefined;
+  /** Every uploader, in the order they were attached. */
+  list(): ChunkedUploader[];
+  /**
+   * Opens every uploader (its target, its store, the sweep) after checking the setups and the
+   * routes; done by the lifecycle (`ChunkedUploadHost`), by a test itself.
+   * @throws {DeveloperError} `leyyo.file.chunked.not-attached` for a setup never attached, and the
+   * errors of the route checks and of `ChunkedUploader.open`.
+   */
+  start(): Promise<void>;
+  /** Stops the sweeps. */
+  stop(): Promise<void>;
+  /**
+   * Only for tests: forgets every uploader, setup and route check (of `@ChunkedUpload`), after
+   * stopping their sweeps.
+   */
+  $testReset(): void;
+  /**
+   * Members only leyyo packages use.
+   * @internal
+   */
+  readonly $leyyo: ChunkedUploaderPoolLeyyo;
+}
+
+/**
+ * The members of `ChunkedUploaderPool` only leyyo packages use.
+ * @internal
+ */
+interface ChunkedUploaderPoolLeyyo {
+  /** Remembers a setup until it is attached. */
+  track(setup: ChunkedUploaderSetup): void;
+  /** Adds an attached uploader. */
+  add(uploader: ChunkedUploader): void;
+  /** Adds a check that runs at `start`, after the setups (the routes of `@ChunkedUpload`). */
+  onStart(check: () => void): void;
+}
+
+class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
+  private readonly _uploaders = new Map<string, ChunkedUploader>();
+  private readonly _setups: ChunkedUploaderSetup[] = [];
+  private readonly _checks: (() => void)[] = [];
+  private _view: ChunkedUploaderPoolLeyyo | undefined;
+
+  get $leyyo(): ChunkedUploaderPoolLeyyo {
+    this._view ??= {
+      track: (setup) => {
+        this._setups.push(setup);
+      },
+      add: (uploader) => {
+        this._add(uploader);
+      },
+      onStart: (check) => {
+        this._checks.push(check);
+      },
+    };
+    return this._view;
+  }
+
+  get(name: string = CHUNKED_UPLOADER_DEFAULT_NAME): ChunkedUploader {
+    const found = this._uploaders.get(name);
+    if (found === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.not-found',
+        `No chunked uploader is named "${name}"`,
+        {
+          name,
+          hint: 'A route of @ChunkedUpload names its uploader (main by default); the application attaches it.',
+          fix: `ChunkedUploader.create('${name}').store(sqlChunkStore('main')).attach()`,
+        },
+      );
+    }
+    return found;
+  }
+
+  find(name: string = CHUNKED_UPLOADER_DEFAULT_NAME): ChunkedUploader | undefined {
+    return this._uploaders.get(name);
+  }
+
+  list(): ChunkedUploader[] {
+    return [...this._uploaders.values()];
+  }
+
+  async start(): Promise<void> {
+    const left = this._setups.filter((i) => !i.isAttached);
+    if (left.length > 0) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.not-attached',
+        `The chunked uploader "${left.map((i) => i.name).join('", "')}" was set up but never attached`,
+        {
+          names: left.map((i) => i.name),
+          hint: 'A setup does nothing until .attach() builds it.',
+          fix: 'End the setup with .attach().',
+        },
+      );
+    }
+    for (const check of this._checks) {
+      check();
+    }
+    for (const uploader of this._uploaders.values()) {
+      await uploader.open();
+    }
+  }
+
+  async stop(): Promise<void> {
+    for (const uploader of this._uploaders.values()) {
+      await uploader.close();
+    }
+  }
+
+  $testReset(): void {
+    for (const uploader of this._uploaders.values()) {
+      void uploader.close();
+    }
+    this._uploaders.clear();
+    this._setups.length = 0;
+    this._checks.length = 0;
+  }
+
+  private _add(uploader: ChunkedUploader): void {
+    if (this._uploaders.has(uploader.name)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.name-taken',
+        `A chunked uploader is named "${uploader.name}" already`,
+        {
+          name: uploader.name,
+          hint: 'Names are unique among the chunked uploaders; create() without a name is main.',
+          fix: "Give the second one a name of its own: ChunkedUploader.create('avatars').",
+        },
+      );
+    }
+    this._uploaders.set(uploader.name, uploader);
+  }
+}
+
+/** The chunked uploaders of the process. */
+export const chunkedUploaders: ChunkedUploaderPool = new ChunkedUploaderPoolImpl();

@@ -1,0 +1,246 @@
+import {
+  AUTH_CLAIMS,
+  defineInterceptor,
+  DeveloperError,
+  Input,
+  provider,
+  type AnyClass,
+  type HandlerContext,
+  type UniversalDecorator,
+} from '@leyyo/core';
+import { Delete, Get, Patch, Post } from '@leyyo/common-http';
+import type { ProbeCheckOptions } from '@leyyo/file-probe';
+import { HttpServerProvider } from '@leyyo/server';
+import { ChunkedFileFormItems, type ChunkedFileForm } from './chunked-file-form.ts';
+import type { ChunkedUploadInfo } from './chunked-file.ts';
+import { CHUNKED_UPLOADER_DEFAULT_NAME, chunkedUploaders } from './chunked-uploader.ts';
+import { FQN } from './namespace.ts';
+import { uploadFlow } from './upload-flow.ts';
+
+/** The largest file `as: 'buffer'` may hold in memory: 256 MiB. */
+export const CHUNKED_BUFFER_MAX_BYTES = 268_435_456;
+
+/** The largest upload by default: 1 GiB (`maxSizeBytes`). */
+export const CHUNKED_MAX_SIZE_BYTES = 1_073_741_824;
+
+/** The rules of an upload: one class for what the client declares, one for the content. */
+export interface ChunkedUploadRules {
+  /**
+   * Checked at the creation, before a byte is sent, on `{ name, mediaType, sizeBytes }` from
+   * `Upload-Metadata` (`filename`, `filetype`) and `Upload-Length`: the validators of
+   * `@leyyo/file-upload`, `@Max` of `@leyyo/rule-validator`. 422 when it fails.
+   */
+  readonly declared?: AnyClass;
+  /**
+   * Checked at the end on the content, by `fileProber.check` of `@leyyo/file-probe`: the media
+   * type from the magic bytes, an image's size, a duration, a virus scan. A failure removes the
+   * file and the upload, and answers 422.
+   */
+  readonly content?: AnyClass;
+}
+
+/** The options of `@ChunkedUpload`. */
+export interface ChunkedUploadOptions {
+  /**
+   * The path below the class's base path: the creation is `POST <path>`, an upload is
+   * `<path>/:uploadId` (`HEAD`, `PATCH`, `DELETE`); `''` by default.
+   */
+  readonly path?: string;
+  /**
+   * The largest chunk (`PATCH` body), in bytes; a larger one answers 413. The client sends chunks
+   * of at most this size (`chunkSize` of tus-js-client). Not the part size of the storage: the
+   * chunks are put together and streamed into the bucket, whose driver picks its own parts (S3: 5
+   * MiB at least, but the last).
+   */
+  readonly chunkSizeBytes: number;
+  /** The largest upload (`Upload-Length`, `Tus-Max-Size`); 1 GiB by default. Required with `buffer`. */
+  readonly maxSizeBytes?: number;
+  /** The uploader of the route (`ChunkedUploader.create(name)`); `main` by default. */
+  readonly uploader?: string;
+  /**
+   * How the handler gets the file: `bucket` (its key, the default when the uploader has a target
+   * bucket), `buffer` (its bytes; at most 256 MiB) or `path` (a temp file; the default without a
+   * target).
+   */
+  readonly as?: ChunkedFileForm;
+  /** The rules of the declared values and of the content. */
+  readonly rules?: ChunkedUploadRules;
+  /** The key of the file in the target bucket; the id of the upload by default. */
+  readonly keyOf?: (upload: ChunkedUploadInfo) => string;
+  /**
+   * Who the caller is: only they go on with or delete the upload they started. The `sub` claim of
+   * the caller (`AUTH_CLAIMS`) by default; without a caller the address of the upload is its only
+   * key, and the limit per caller counts by the client's address.
+   */
+  readonly owner?: (ctx: HandlerContext) => string | undefined;
+  /** Options of `fileProber.check` (a scanner, ffprobe). */
+  readonly probe?: ProbeCheckOptions;
+}
+
+/** The options of a route as the flow reads them, with their defaults. */
+export interface ChunkedRoute {
+  readonly options: ChunkedUploadOptions;
+  readonly uploader: string;
+  readonly maxSizeBytes: number;
+  readonly owner: (ctx: HandlerContext) => string | undefined;
+  /** For messages: the member, until the first call names the class too. */
+  readonly member: string;
+}
+
+/** The `sub` claim of the caller, the default owner. */
+const ownerOfClaims = (ctx: HandlerContext): string | undefined => {
+  const sub = ctx.find(AUTH_CLAIMS)?.['sub'];
+  return typeof sub === 'string' && sub !== '' ? sub : undefined;
+};
+
+/** A whole number of at least 1. */
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+/** Checks the options as the decorator is made. */
+function validateOptions(given: ChunkedUploadOptions | undefined): void {
+  const options = given ?? ({} as Partial<ChunkedUploadOptions>);
+  const fail = (option: string, expected: string): never => {
+    throw new DeveloperError(
+      'leyyo.file.chunked.invalid-option',
+      `@ChunkedUpload(...) takes ${option} as ${expected}`,
+      {
+        option,
+        expected,
+        fix: '@ChunkedUpload({ chunkSizeBytes: 8_388_608, maxSizeBytes: 104_857_600 })',
+      },
+    );
+  };
+  if (!isCount(options.chunkSizeBytes)) {
+    fail('chunkSizeBytes', 'a whole number of bytes, 1 or more');
+  }
+  if (options.maxSizeBytes !== undefined && !isCount(options.maxSizeBytes)) {
+    fail('maxSizeBytes', 'a whole number of bytes, 1 or more');
+  }
+  if (
+    options.as !== undefined &&
+    !(ChunkedFileFormItems as readonly string[]).includes(options.as)
+  ) {
+    fail('as', ChunkedFileFormItems.join(', '));
+  }
+  if (options.as === 'buffer') {
+    if (options.maxSizeBytes === undefined || options.maxSizeBytes > CHUNKED_BUFFER_MAX_BYTES) {
+      fail(
+        'maxSizeBytes',
+        `at most ${String(CHUNKED_BUFFER_MAX_BYTES)} with as: 'buffer', so an upload never fills the memory`,
+      );
+    }
+  }
+}
+
+const def = defineInterceptor<ChunkedRoute>({
+  fqn: FQN.of('ChunkedUpload'),
+  contexts: ['http'],
+  callback: (ctx: HandlerContext, route: ChunkedRoute, call: () => Promise<unknown>) =>
+    uploadFlow.run(ctx, route, call),
+});
+
+/**
+ * Checks a route at the start: its uploader exists, its chunk fits the store and the body limit
+ * of the HTTP server, and its form fits the uploader.
+ */
+function checkAtStart(route: ChunkedRoute): void {
+  const uploader = chunkedUploaders.find(route.uploader);
+  const where = `@ChunkedUpload of ${route.member}`;
+  if (uploader === undefined) {
+    throw new DeveloperError(
+      'leyyo.file.chunked.uploader-missing',
+      `${where} names the chunked uploader "${route.uploader}", which was never attached`,
+      {
+        route: route.member,
+        uploader: route.uploader,
+        hint: 'The sessions and the chunks of a route live in the store of its uploader; the application attaches it.',
+        fix: `ChunkedUploader.create('${route.uploader}').store(sqlChunkStore('main')).attach()`,
+      },
+    );
+  }
+  const { chunkSizeBytes } = route.options;
+  if (chunkSizeBytes > uploader.store.maxChunkBytes) {
+    throw new DeveloperError(
+      'leyyo.file.chunked.chunk-over-store',
+      `${where} takes chunks of ${String(chunkSizeBytes)} bytes; the store ${uploader.store.name} keeps at most ${String(uploader.store.maxChunkBytes)}`,
+      {
+        route: route.member,
+        chunkSizeBytes,
+        maxChunkBytes: uploader.store.maxChunkBytes,
+        hint: 'A chunk is one row or document of the store; its database limits its size.',
+        fix: `@ChunkedUpload({ chunkSizeBytes: ${String(uploader.store.maxChunkBytes)} }) or less.`,
+      },
+    );
+  }
+  const server = provider.find(HttpServerProvider);
+  if (server !== undefined && chunkSizeBytes > server.bodyLimitBytes) {
+    throw new DeveloperError(
+      'leyyo.file.chunked.chunk-over-body-limit',
+      `${where} takes chunks of ${String(chunkSizeBytes)} bytes; the HTTP server reads bodies of at most ${String(server.bodyLimitBytes)}`,
+      {
+        route: route.member,
+        chunkSizeBytes,
+        bodyLimitBytes: server.bodyLimitBytes,
+        hint: 'A chunk is the body of a PATCH; the server refuses a body over its bodyLimitBytes before the route runs.',
+        fix: `Raise bodyLimitBytes of the server (.http({ bodyLimitBytes: ${String(chunkSizeBytes)} })), or take smaller chunks.`,
+      },
+    );
+  }
+  if (route.options.as === 'bucket' && !uploader.hasTarget) {
+    throw new DeveloperError(
+      'leyyo.file.chunked.no-target',
+      `${where} hands over a key in a bucket, but the uploader "${uploader.name}" has no target`,
+      {
+        route: route.member,
+        uploader: uploader.name,
+        fix: `ChunkedUploader.create('${uploader.name}').store(...).target('files').attach(), or as: 'path' / 'buffer'.`,
+      },
+    );
+  }
+}
+
+/**
+ * Takes chunked, resumable uploads by the tus protocol 1.0 on a method of a controller: the
+ * decorator adds the routes (`POST <path>` creates, `HEAD <path>/:uploadId` tells the offset,
+ * `PATCH` takes a chunk, `DELETE` terminates; `GET` answers like `HEAD`), so front ends use
+ * tus-js-client or Uppy. Every route runs the security of the method and its class first. The
+ * sessions and the chunks live in the store of the route's uploader, shared by every pod; when
+ * the last chunk arrives they are put together into the target bucket, a buffer or a temp file,
+ * checked by the content rules, and the handler gets the `ChunkedFile`; what it returns is the
+ * answer of that last `PATCH`.
+ *
+ * ```ts
+ * @Controller({ path: '/avatars' })
+ * class AvatarController {
+ *   @ChunkedUpload({ chunkSizeBytes: 8_388_608, maxSizeBytes: 20_971_520, rules: { declared: AvatarStart, content: AvatarContent } })
+ *   @Output(AvatarDto)
+ *   uploaded(file: ChunkedFile): Promise<AvatarDto> { ... }
+ * }
+ * ```
+ *
+ * The method takes no route or `@Input` decorator of its own: the decorator gives them.
+ * @see https://tus.io/protocols/resumable-upload
+ */
+export const ChunkedUpload = def.factory((options: ChunkedUploadOptions): UniversalDecorator => {
+  validateOptions(options);
+  const path = options.path ?? '';
+  const one = `${path}/:uploadId`;
+  const parts = [Post(path), Get(one), Patch(one), Delete(one), Input('unknown')];
+  return (value, context) => {
+    const route: ChunkedRoute = {
+      options,
+      uploader: options.uploader ?? CHUNKED_UPLOADER_DEFAULT_NAME,
+      maxSizeBytes: options.maxSizeBytes ?? CHUNKED_MAX_SIZE_BYTES,
+      owner: options.owner ?? ownerOfClaims,
+      member: String(context.name),
+    };
+    for (const part of parts) {
+      part(value, context);
+    }
+    def.decorate(route)(value, context);
+    chunkedUploaders.$leyyo.onStart(() => {
+      checkAtStart(route);
+    });
+  };
+});
