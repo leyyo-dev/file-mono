@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "package": {
+    "name": "@leyyo/file-types",
+    "version": "0.1.0"
+  },
+  "packages": {
+    "leyyo.entity": "@leyyo/entity-types"
+  },
+  "versions": {
+    "@leyyo/entity-types": "2.0.20"
+  },
+  "types": {
+    "leyyo.file.DirectUploadLink": {
+      "example": "`{ uploadId: 'q3…Y.Y292ZXIuanBn', url: 'https://…', method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, expiresAt: '2026-11-27T14:45:00.000Z' }`",
+      "fields": {
+        "uploadId": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "method": {
+          "type": "'PUT'"
+        },
+        "headers": {
+          "type": "Record<string, string>"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.file.DirectUploadRequest": {
+      "example": "`{ name: 'cover.jpg', mediaType: 'image/jpeg', sizeBytes: 48213 }`",
+      "fields": {
+        "name": {
+          "type": "string"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "number"
+        }
+      }
+    },
+    "leyyo.file.FilePair": {
+      "example": "`{ id: 'f1', name: 'cover.jpg', mimeType: 'image/jpeg', sizeBytes: 48213, url: 'https://...' }`",
+      "extends": [
+        "leyyo.entity.Pair"
+      ],
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "thumbUrl": {
+          "type": "string | undefined"
+        }
+      }
+    },
+    "leyyo.file.FilePortion": {
+      "example": "`avatar: { id: 'f1' }`",
+      "extends": [
+        "leyyo.entity.Portion"
+      ],
+      "fields": {
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "leyyo.file.FilePortionWrap": {
+      "example": "`cover: { pair: { id: 'f1' }, custom: { caption: 'Front' } }`",
+      "params": [
+        "E"
+      ],
+      "fields": {
+        "pair": {
+          "type": "leyyo.file.FilePortion"
+        },
+        "custom": {
+          "type": "E | undefined"
+        }
+      }
+    }
+  },
+  "handlers": {}
+}

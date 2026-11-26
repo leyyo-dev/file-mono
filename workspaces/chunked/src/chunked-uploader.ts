@@ -2,6 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachGuard, container, DeveloperError, logger, Token } from '@leyyo/core';
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
+import type { FileHook, FileHookPool } from '@leyyo/file';
 import type { ChunkStore } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.ChunkedUploader');
@@ -14,6 +15,12 @@ export const CHUNKED_UPLOADER_DEFAULT_NAME = 'main';
 
 /** A bucket of `@leyyo/bucket`, given by its name in `buckets`, a DI token or the object (`prv.6.3`). */
 export type BucketRef = string | Token<BucketBase> | BucketBase;
+
+/**
+ * A file hook of `@leyyo/file`, given by its name in `fileHooks`, a DI token or the object
+ * (`prv.6.3`).
+ */
+export type FileHookRef = string | Token<FileHook> | FileHook;
 
 /** The settings of an uploader; every one has a default. */
 export interface ChunkedUploaderOptions {
@@ -63,6 +70,7 @@ interface UploaderParts {
   readonly name: string;
   readonly store: ChunkStore;
   readonly target: BucketRef | undefined;
+  readonly hook: FileHookRef | undefined;
   readonly settings: ChunkedUploaderSettings;
 }
 
@@ -81,6 +89,8 @@ export class ChunkedUploader {
   readonly settings: ChunkedUploaderSettings;
   private readonly _targetRef: BucketRef | undefined;
   private _target: BucketBase | undefined;
+  private readonly _hookRef: FileHookRef | undefined;
+  private _hook: FileHook | undefined;
   private _timer: NodeJS.Timeout | undefined;
   private _isOpen = false;
 
@@ -90,6 +100,7 @@ export class ChunkedUploader {
     this.store = parts.store;
     this.settings = parts.settings;
     this._targetRef = parts.target;
+    this._hookRef = parts.hook;
   }
 
   /** The setup of an uploader, `main` when no name is given. */
@@ -133,6 +144,43 @@ export class ChunkedUploader {
     return this._target;
   }
 
+  /** Whether the uploader hands its files to a file hook (`.hook(...)`). */
+  get hasHook(): boolean {
+    return this._hookRef !== undefined;
+  }
+
+  /**
+   * The file hook the finished files are saved through, resolved when the uploader opened: each
+   * becomes a `newly` file of the file service, and its `FilePair` is the answer.
+   * @throws {DeveloperError} `leyyo.file.chunked.no-hook` without one,
+   * `leyyo.file.chunked.not-open` before `open()`.
+   */
+  get hook(): FileHook {
+    if (this._hookRef === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.no-hook',
+        `The chunked uploader "${this.name}" has no file hook`,
+        {
+          uploader: this.name,
+          hint: 'Without a file hook the upload hands over a key, bytes or a temp file, and no FilePair exists.',
+          fix: `ChunkedUploader.create('${this.name}').store(...).hook('main').attach(), with a hook the SDK of the file service attached.`,
+        },
+      );
+    }
+    if (this._hook === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.not-open',
+        `The chunked uploader "${this.name}" is used before it opened`,
+        {
+          uploader: this.name,
+          hint: 'The lifecycle opens the uploaders when the application gets ready (ChunkedUploadHost).',
+          fix: 'await chunkedUploaders.start() in a test, or let the application start.',
+        },
+      );
+    }
+    return this._hook;
+  }
+
   /** Whether `open` ran. */
   get isOpen(): boolean {
     return this._isOpen;
@@ -151,6 +199,9 @@ export class ChunkedUploader {
     }
     if (this._targetRef !== undefined) {
       this._target = await this._resolveTarget(this._targetRef);
+    }
+    if (this._hookRef !== undefined) {
+      this._hook = await this._resolveHook(this._hookRef);
     }
     await this.store.open();
     this._isOpen = true;
@@ -194,6 +245,55 @@ export class ChunkedUploader {
       log.info('expired uploads removed', { uploader: this.name, removed });
     }
     return removed;
+  }
+
+  /** The file hook of the reference (`prv.6.3`), from `@leyyo/file`, an optional peer. */
+  private async _resolveHook(ref: FileHookRef): Promise<FileHook> {
+    let loaded: { readonly fileHooks: FileHookPool; readonly FileHook: typeof FileHook };
+    try {
+      loaded = await import('@leyyo/file');
+    } catch (e) {
+      throw DeveloperError.from(
+        e,
+        `The chunked uploader "${this.name}" has a file hook, but @leyyo/file is not installed`,
+        {
+          $code: 'leyyo.file.chunked.file-missing',
+          uploader: this.name,
+          hint: 'A file hook is a port of @leyyo/file, an optional peer of @leyyo/file-chunked.',
+          fix: 'npm i @leyyo/file and the SDK of the file service, or leave .hook(...) out.',
+        },
+      );
+    }
+    if (typeof ref === 'string') {
+      const found = loaded.fileHooks.find(ref);
+      if (found === undefined) {
+        throw new DeveloperError(
+          'leyyo.file.chunked.hook-not-found',
+          `No file hook is named "${ref}"; attach it before the application starts`,
+          {
+            uploader: this.name,
+            name: ref,
+            hint: 'A name is looked up in the pool of file hooks (fileHooks) when the uploader opens.',
+            fix: `Attach the hook of the file service under the name "${ref}" (AcmeFileHook.create('${ref}').attach()), or pass the hook itself.`,
+          },
+        );
+      }
+      return found;
+    }
+    const value: unknown = ref instanceof Token ? container.get(ref) : ref;
+    if (!(value instanceof loaded.FileHook)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.hook-wrong-kind',
+        'The hook of a chunked uploader is a file hook',
+        {
+          uploader: this.name,
+          given: typeof value,
+          hint: '.hook(...) takes a file hook of @leyyo/file: its name in fileHooks, its token or the object.',
+          fix: ".hook('main'), or the hook .attach() returned.",
+        },
+      );
+    }
+    return value;
   }
 
   /** The bucket of the reference (`prv.6.3`), from `@leyyo/bucket`, an optional peer. */
@@ -247,7 +347,7 @@ export class ChunkedUploader {
 }
 
 /**
- * The setup of a chunked uploader: `.store(...)` (required), `.target(...)` and `.options(...)`,
+ * The setup of a chunked uploader: `.store(...)` (required), `.target(...)`, `.hook(...)` and `.options(...)`,
  * each once, then `.attach()`.
  */
 export class ChunkedUploaderSetup {
@@ -255,6 +355,7 @@ export class ChunkedUploaderSetup {
   private readonly _build: (parts: UploaderParts) => ChunkedUploader;
   private _store: ChunkStore | undefined;
   private _target: BucketRef | undefined;
+  private _hook: FileHookRef | undefined;
   private _options: ChunkedUploaderOptions | undefined;
   private _isAttached = false;
 
@@ -303,6 +404,18 @@ export class ChunkedUploaderSetup {
     return this;
   }
 
+  /**
+   * The file hook of `@leyyo/file` the finished files are saved through (its name in `fileHooks`,
+   * its token or the object): each becomes a `newly` file of the file service, the handler gets its
+   * `FilePair` (`file.pair`) and the last answer is that pair when the handler returns nothing.
+   * With a target bucket the bytes go there first and the hook is told where (`location`).
+   */
+  hook(hook: FileHookRef): this {
+    this._once('hook', this._hook);
+    this._hook = hook;
+    return this;
+  }
+
   /** The settings: expiry, the limit per caller, the sweep, the temp folder. */
   options(options: ChunkedUploaderOptions): this {
     this._once('options', this._options);
@@ -348,6 +461,7 @@ export class ChunkedUploaderSetup {
       name: this._name,
       store: this._store,
       target: this._target,
+      hook: this._hook,
       settings,
     });
     chunkedUploaders.$leyyo.add(uploader);

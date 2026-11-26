@@ -1,12 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   BaseError,
+  CALL_REQUEST,
   errorHeaders,
   logger,
   parseInput,
   ValidationError,
   type HandlerContext,
 } from '@leyyo/core';
+import type { FilePair } from '@leyyo/file';
 import { fileProber } from '@leyyo/file-probe';
 import {
   HTTP_REQUEST,
@@ -128,7 +130,7 @@ class UploadFlow {
     const metadata = tusHeaders.metadata(request.headers['upload-metadata']);
     this._checkDeclared(route, metadata.values, lengthBytes);
     const nowMs = Date.now();
-    const callerKey = call.owner ?? `ip:${request.ip ?? 'unknown'}`;
+    const callerKey = call.owner ?? this._peerKey(call);
     const { maxActivePerCaller } = uploader.settings;
     if ((await uploader.store.countActive(callerKey, nowMs)) >= maxActivePerCaller) {
       throw new ChunkedUploadLimitError({ limit: maxActivePerCaller });
@@ -163,6 +165,18 @@ class UploadFlow {
       return result;
     }
     return undefined;
+  }
+
+  /**
+   * The key of an anonymous caller for the limit per caller: the address the call came from that
+   * no header can change (`peer` of the core's `CallRequest`, the connection's remote address),
+   * never `ip`, which a framework with a trust-proxy setting takes from the client's own
+   * `X-Forwarded-For`, so a new header per request would be a new caller. Without a peer every
+   * anonymous caller shares one key: no address is trusted then.
+   */
+  private _peerKey(call: Call): string {
+    const peer = call.ctx.find(CALL_REQUEST)?.peer;
+    return peer === undefined || peer === '' ? 'peer:unknown' : `peer:${peer}`;
   }
 
   /**
@@ -229,7 +243,7 @@ class UploadFlow {
     }
     const offset = tusHeaders.offset(request.headers['upload-offset']);
     const record = await this._find(call);
-    const bytes = request.body instanceof Uint8Array ? request.body : new Uint8Array(0);
+    const bytes = this._bytesOf(request);
     const limitBytes = route.options.chunkSizeBytes;
     if (bytes.length > limitBytes) {
       throw new ChunkTooLargeError({ limitBytes });
@@ -271,6 +285,25 @@ class UploadFlow {
     return next.offsetBytes === next.lengthBytes
       ? this._complete(call, next)
       : this._accepted(call, next);
+  }
+
+  /**
+   * The bytes of a chunk, whatever form the server gives them in: `rawBody` (the bytes as sent)
+   * first, else the body as bytes, an `ArrayBuffer` or a text (UTF-8), as a server that took the
+   * `application/offset+octet-stream` body for text hands it over; nothing without a body.
+   */
+  private _bytesOf(request: HttpRequest): Uint8Array {
+    const { rawBody, body } = request;
+    if (rawBody instanceof Uint8Array) {
+      return rawBody;
+    }
+    if (body instanceof Uint8Array) {
+      return body;
+    }
+    if (body instanceof ArrayBuffer) {
+      return new Uint8Array(body);
+    }
+    return typeof body === 'string' ? Buffer.from(body, 'utf8') : new Uint8Array(0);
   }
 
   /**
@@ -359,9 +392,16 @@ class UploadFlow {
         stage.isRefused = e instanceof ValidationError;
         throw e;
       }
-      const file = chunkAssembler.fileOf(call, record, written, { probe, checked });
+      const pair = await this._save(call, record, written, probe.mediaType);
+      const file = chunkAssembler.fileOf(call, record, written, {
+        probe,
+        checked,
+        ...(pair === undefined ? {} : { pair }),
+      });
       call.ctx.$leyyo.setInput(file);
-      const result = await call.handler();
+      const answer = await call.handler();
+      // With a file hook a handler that returns nothing answers the pair of the new file.
+      const result = answer === undefined ? pair : answer;
       await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs);
       isDone = true;
       call.response.setStatus(result === undefined ? 204 : 200);
@@ -381,6 +421,36 @@ class UploadFlow {
         await chunkAssembler.cleanUp(call, written, isDone);
       }
     }
+  }
+
+  /**
+   * Saves the finished file through the uploader's file hook, when it has one: a `newly` file of
+   * the file service, whose pair is given. The upload's id is the idempotency key, so a repeat of
+   * the last chunk after a failed handler gets the same file; with a target bucket the service is
+   * told where the bytes are (`location`).
+   */
+  private async _save(
+    call: Call,
+    record: ChunkedUploadRecord,
+    written: Written,
+    mimeType: string,
+  ): Promise<FilePair | undefined> {
+    const { uploader, route } = call;
+    if (!uploader.hasHook) {
+      return undefined;
+    }
+    const name = record.metadata['filename'] ?? record.metadata['name'] ?? record.id;
+    const { ruleId } = route.options;
+    return uploader.hook.save(chunkAssembler.contentOf(call, written), {
+      name,
+      mimeType,
+      sizeBytes: written.sizeBytes,
+      idempotencyKey: record.id,
+      ...(ruleId === undefined ? {} : { ruleId }),
+      ...(written.key === undefined
+        ? {}
+        : { location: { bucket: uploader.target.name, key: written.key } }),
+    });
   }
 
   /**

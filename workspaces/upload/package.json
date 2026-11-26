@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-upload",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Validators of uploaded files for the Leyyo platform: file names, allowed and banned media types, image dimensions",
   "keywords": [
     "leyyo",
@@ -56,11 +56,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.86",
+    "@leyyo/core": "^2.0.108",
     "@leyyo/rule": "^2.0.8"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.86",
+    "@leyyo/core": "^2.0.108",
     "@leyyo/rule": "^2.0.8",
     "@leyyo/test": "^2.0.27"
   }

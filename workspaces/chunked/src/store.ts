@@ -13,7 +13,10 @@ export interface ChunkedUploadRecord {
    * or delete it. `undefined` when the call had no caller: the address alone is the capability.
    */
   readonly owner?: string | undefined;
-  /** The key the concurrency limit counts by: the owner, else the client's address. */
+  /**
+   * The key the concurrency limit counts by: the owner, else the address the call came from
+   * (`peer` of the core's `CallRequest`, never a forwarded header).
+   */
   readonly callerKey: string;
   /** The declared size (`Upload-Length`). */
   readonly lengthBytes: number;

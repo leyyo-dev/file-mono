@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BaseError, config, Field, Output, provider, type HandlerContext } from '@leyyo/core';
-import { testTool } from '@leyyo/core/testing';
+import { testMatch, testTool } from '@leyyo/core/testing';
 import type { BucketBase } from '@leyyo/bucket';
 import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 import { Controller, HTTP_REQUEST, httpServer, type HttpServerProvider } from '@leyyo/server';
@@ -36,6 +36,9 @@ export interface ChunkedSuiteSetup {
    */
   readonly uploader: (name: string, options: ChunkedUploaderOptions) => Promise<ChunkedUploader>;
 }
+
+/** The longest a request of the suite waits for its answer: a hang fails the test. */
+const REQUEST_MS = 10_000;
 
 /** The size of a chunk in the suite: 64 KiB. */
 const CHUNK = 65_536;
@@ -178,6 +181,13 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
           return answerOf(file);
         }
 
+        /** No owner: anyone with the address goes on, as on a route without login. */
+        @ChunkedUpload({ path: '/anonymous', chunkSizeBytes: CHUNK, maxSizeBytes: 1_048_576 })
+        @Output('unknown')
+        anonymous(file: ChunkedFile): Promise<Completed> {
+          return answerOf(file);
+        }
+
         @ChunkedUpload({
           path: '/limited',
           chunkSizeBytes: CHUNK,
@@ -222,6 +232,7 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     ): Promise<{ res: Response; url: string }> => {
       const res = await fetch(`${base}${path}`, {
         method: 'POST',
+        signal: AbortSignal.timeout(REQUEST_MS),
         headers: {
           ...tus,
           'Upload-Length': String(length),
@@ -242,6 +253,7 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     ): Promise<Response> =>
       fetch(url, {
         method: 'PATCH',
+        signal: AbortSignal.timeout(REQUEST_MS),
         headers: {
           ...tus,
           'Content-Type': 'application/offset+octet-stream',
@@ -456,6 +468,35 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
         (await create('/limited', 100, {}, { 'test-user': 'someone-else' })).res.status,
         201,
       );
+    });
+
+    test('[file-t52] anonymous callers count by the address of the connection, never by X-Forwarded-For', async () => {
+      // No test-user: anonymous. A new forwarded address per request is still the same caller.
+      const forwarded = (n: number): Record<string, string> => ({
+        'X-Forwarded-For': `203.0.113.${String(n)}`,
+      });
+      const first = await create('/limited', 100, {}, forwarded(1));
+      const second = await create('/limited', 100, {}, forwarded(2));
+      assert.equal(first.res.status, 201);
+      assert.equal(second.res.status, 201);
+      assert.equal((await create('/limited', 100, {}, forwarded(3))).res.status, 429);
+      for (const { url } of [first, second]) {
+        assert.equal((await fetch(url, { method: 'DELETE', headers: tus })).status, 204);
+      }
+    });
+
+    test('[file-t65] a route without an owner takes every chunk, after a HEAD too, and answers the last', async () => {
+      const bytes = randomBytes(2 * CHUNK + 300);
+      const { res, url } = await create('/anonymous', bytes.length);
+      assert.equal(res.status, 201);
+      const bounded = { signal: AbortSignal.timeout(10_000) };
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK))).status, 204);
+      const at = await fetch(url, { method: 'HEAD', headers: tus, ...bounded });
+      assert.equal(at.headers.get('upload-offset'), String(CHUNK));
+      assert.equal((await patch(url, CHUNK, bytes.subarray(CHUNK, 2 * CHUNK))).status, 204);
+      const last = await patch(url, 2 * CHUNK, bytes.subarray(2 * CHUNK));
+      assert.equal(last.status, 200);
+      testMatch.like(await last.json(), { sizeBytes: bytes.length, sha256: sha(bytes) });
     });
 
     test('[file-t17] a failed handler gives the upload back: the repeat of the last chunk completes it again', async () => {

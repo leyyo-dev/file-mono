@@ -14,11 +14,16 @@
 
 # @leyyo/file-mono
 
-File flows of the Leyyo platform over HTTP: chunked, resumable uploads (tus), upload validators
-and the content probe.
+File flows of the Leyyo platform over HTTP: chunked, resumable uploads (tus), upload validators,
+the content probe, and the file hook to the file service that keeps the files.
 
 Workspaces (each versions on its own):
 
+- `workspaces/types`: `@leyyo/file-types`, the file types shared with front ends: `FilePortion`
+  (what an entity keeps), `FilePair` (what reads and uploads give) and `FileWrap` (`x-js-component`).
+- `workspaces/base`: `@leyyo/file`, the file hook: the port an outside file service implements and
+  its SDK attaches, which Leyyo calls to save, claim, release and read files; a memory hook under
+  `/testing` (`x-be-component`).
 - `workspaces/upload`: `@leyyo/file-upload`, validators of uploaded files: file names, allowed and
   banned media types, image sizes (`x-be-component`).
 - `workspaces/probe`: `@leyyo/file-probe`, what a file is from its content: the media type from
@@ -28,6 +33,14 @@ Workspaces (each versions on its own):
   `/testing` (`x-be-component`).
 - `workspaces/chunked-sql`: `@leyyo/file-chunked-sql`, the store of chunked uploads on a SQL
   connection of `@leyyo/sql` (`x-be-component`).
+- `workspaces/download`: `@leyyo/file-download`, `@FileDownload` (a file of the hook or a bucket
+  key, streamed with ranges, entity tags and a safe name; several as one zip), `@FileExport` (CSV)
+  and the streaming `zipWriter` (`x-be-component`).
+- `workspaces/xlsx`: `@leyyo/file-xlsx`, `XlsxFormat` for `@FileExport`, a SpreadsheetML workbook
+  written row by row, no dependency (`x-be-component`).
+- `workspaces/direct`: `@leyyo/file-direct`, `@DirectUpload`: a signed `put` link of the bucket
+  and the completion that checks the object and saves it through the file hook
+  (`x-be-component`).
 
 `@leyyo/file-upload` and `@leyyo/file-probe` came from leyyo/bucket-mono (`@leyyo/bucket-upload`,
 `@leyyo/bucket-probe`) on 2026-11-26; their tests keep their `bucket-t…` ids and their use case

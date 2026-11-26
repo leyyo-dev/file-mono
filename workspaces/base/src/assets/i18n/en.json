@@ -1,0 +1,10 @@
+{
+  "leyyo.file.FileState": {
+    "newly": "New, not claimed yet",
+    "claimed": "Kept by a record"
+  },
+  "leyyo.file.error": {
+    "FileNotFoundError": "The file {{id}} was not found",
+    "FileVersionConflictError": "The file {{id}} is at version {{version}}, not {{given}}"
+  }
+}

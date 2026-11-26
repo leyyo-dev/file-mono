@@ -10,6 +10,24 @@ nothing a CI runs needs it.
 - `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket` and `@leyyo/sql` come from
   the registry; they are peer dependencies of the packages that use them, and dev dependencies
   for their own tests. The packages of this repository are linked with `"*"`.
+- `@leyyo/file` in `workspaces/base` is the base of the repository (the leyyo `mon.3.11` rule):
+  the file hook. `@leyyo/file-types` holds types only, front-end safe (no runtime code, no
+  `packageGuard`, neither Node.js nor DOM types), with FQNs under `leyyo.file` recorded in
+  `src/assets/leyyo/types.json` by `leyyo gen -w types`; its only peer is `@leyyo/entity-types`
+  (`Portion`, `Pair`, `PairWrap`). `@leyyo/file-chunked` takes `@leyyo/file` as an optional peer,
+  loaded when an uploader has `.hook(...)`.
+- `@leyyo/file-download` takes `@leyyo/bucket` and `@leyyo/file-probe` as optional peers (bucket
+  keys, `checkContent`), loaded when a route needs them; `@leyyo/file-xlsx` builds on its
+  `zipWriter` and `ExportFormat` and stays a workspace of its own, so a CSV export installs
+  nothing more. `@leyyo/file-direct` needs `@leyyo/bucket`, `@leyyo/file` and `@leyyo/file-probe`.
+  None of them has a dependency outside leyyo: the zip and the workbook are written here.
+- The downloads need `@leyyo/server` 2.0.42 (bytes answered as a stream: a route with its own
+  media type returning an async iterable) and `@leyyo/core` 2.0.108 (the `Uint8Array` items of an
+  `answers-result` route passed through); the direct uploads need `@leyyo/bucket` 2.0.21
+  (`contentLengthBytes`, `canBindSize`).
+- `@leyyo/entity` (leyyo/entity-mono) never imports `@leyyo/file`: it finds `fileHooks` on
+  `globalThis` (`Symbol.for('@leyyo/file/hooks')`, `FILE_HOOKS_KEY`) and calls a hook by its shape,
+  so the key and the shape of `pairs`, `claim` and `release` change together in both repositories.
 - Inside this repository packages resolve to their source through the `@leyyo/file-mono`
   condition (tsconfig `customConditions`, Vitest `resolve.conditions`), in builds to `dist/`.
   Every Leyyo monorepo has its own condition, so packages of another one resolve to their `dist/`.

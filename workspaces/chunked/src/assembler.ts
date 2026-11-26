@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
+import type { FilePair } from '@leyyo/file';
 import type { FileProbe } from '@leyyo/file-upload';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
@@ -82,12 +84,26 @@ class ChunkAssembler {
     return { content: () => bucket.read(key) };
   }
 
+  /** The whole content as a stream, for `save` of a file hook. */
+  contentOf(target: AssemblyTarget, written: Written): AsyncIterable<Uint8Array> {
+    if (written.path !== undefined) {
+      return fileChunks(written.path);
+    }
+    const bytes = written.bytes;
+    const key = written.key ?? '';
+    const read = (): Promise<Uint8Array> =>
+      bytes === undefined ? target.uploader.target.read(key) : Promise.resolve(bytes);
+    return (async function* whole(): AsyncGenerator<Uint8Array> {
+      yield await read();
+    })();
+  }
+
   /** The file the handler gets. */
   fileOf(
     target: AssemblyTarget,
     record: ChunkedUploadRecord,
     written: Written,
-    probed: { readonly probe: FileProbe; readonly checked: unknown },
+    probed: { readonly probe: FileProbe; readonly checked: unknown; readonly pair?: FilePair },
   ): ChunkedFile {
     const base = {
       uploadId: record.id,
@@ -99,6 +115,7 @@ class ChunkAssembler {
       checked: probed.checked,
       metadata: record.metadata,
       owner: record.owner,
+      ...(probed.pair === undefined ? {} : { pair: probed.pair }),
     };
     if (written.key !== undefined) {
       return { ...base, key: written.key, bucket: target.uploader.target.name };
@@ -158,11 +175,9 @@ class ChunkAssembler {
       for await (const chunk of chunks) {
         head.add(chunk);
         sizeBytes += chunk.length;
-        if (!out.write(chunk)) {
-          await new Promise<void>((resolve, reject) => {
-            out.once('drain', resolve);
-            out.once('error', reject);
-          });
+        if (!out.write(chunk) && !(await this._drained(out, target))) {
+          // The file closed early: `finished` below gives its error.
+          break;
         }
       }
       out.end();
@@ -173,6 +188,33 @@ class ChunkAssembler {
       throw BaseError.cast(e);
     }
     return { head: head.bytes, sizeBytes, path };
+  }
+
+  /**
+   * Waits until what was written was taken (`drain`: the bucket's put read it, the temp file wrote
+   * it), or the stream closed because its reader or the file failed: `false` then; an `error` of
+   * the stream is thrown. Bounded by the completion lease of the uploader, after which another
+   * call may take the completion over: a put that neither reads nor fails never holds the call.
+   * @throws {AbortError} past the bound.
+   */
+  private async _drained(body: Writable, target: AssemblyTarget): Promise<boolean> {
+    if (body.destroyed) {
+      return false;
+    }
+    const stop = new AbortController();
+    const timer = setTimeout(() => {
+      stop.abort();
+    }, target.uploader.settings.completionLeaseMs);
+    try {
+      const [event] = await Promise.race([
+        once(body, 'drain', { signal: stop.signal }).then(() => ['drain']),
+        once(body, 'close', { signal: stop.signal }).then(() => ['close']),
+      ]);
+      return event === 'drain';
+    } finally {
+      clearTimeout(timer);
+      stop.abort();
+    }
   }
 
   /** Streams the chunks into the target bucket under the key of the route. */
@@ -199,8 +241,9 @@ class ChunkAssembler {
       for await (const chunk of chunks) {
         head.add(chunk);
         sizeBytes += chunk.length;
-        if (!body.write(chunk)) {
-          await new Promise<void>((resolve) => body.once('drain', resolve));
+        if (!body.write(chunk) && !(await this._drained(body, target))) {
+          // The put stopped reading (it failed, or never started): its error is the answer.
+          break;
         }
       }
       body.end();

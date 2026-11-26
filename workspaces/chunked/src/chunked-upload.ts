@@ -73,6 +73,11 @@ export interface ChunkedUploadOptions {
    * key, and the limit per caller counts by the client's address.
    */
   readonly owner?: (ctx: HandlerContext) => string | undefined;
+  /**
+   * A rule of the file service the files of the route fall under (who may read them, how long a
+   * `newly` one waits), passed to `save` of the uploader's file hook; only the service reads it.
+   */
+  readonly ruleId?: string;
   /** Options of `fileProber.check` (a scanner, ffprobe). */
   readonly probe?: ProbeCheckOptions;
 }
@@ -208,7 +213,8 @@ function checkAtStart(route: ChunkedRoute): void {
  * sessions and the chunks live in the store of the route's uploader, shared by every pod; when
  * the last chunk arrives they are put together into the target bucket, a buffer or a temp file,
  * checked by the content rules, and the handler gets the `ChunkedFile`; what it returns is the
- * answer of that last `PATCH`.
+ * answer of that last `PATCH`. With a file hook on the uploader the file is saved through it first:
+ * the handler finds its `FilePair` in `file.pair`, and a handler that returns nothing answers it.
  *
  * ```ts
  * @Controller({ path: '/avatars' })

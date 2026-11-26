@@ -1,0 +1,7 @@
+{
+  "leyyo.file.download.error": {
+    "DownloadContentMismatchError": "The file is kept as {{stored}} but its content is {{found}}",
+    "DownloadNotFoundError": "The file to download was not found",
+    "ZipEntrySizeError": "The zip entry {{name}} has {{sizeBytes}} bytes, not what it was given"
+  }
+}

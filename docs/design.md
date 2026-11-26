@@ -43,7 +43,10 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   check removes the file and the upload (422).
 - **Owner:** the caller who created an upload is the only one who sees it (`owner`, the `sub`
   claim by default); another gets 404, never 403, so an id is not confirmed. Without a caller the
-  random address is the capability and the limit per caller counts by the client's address.
+  random address is the capability and the limit per caller counts by the address of the
+  connection (`peer` of the core's `CallRequest`), never by `ip`: a framework with a trust-proxy
+  setting takes `ip` from the client's own `X-Forwarded-For`, so a new header per request would be
+  a new caller (file-51, 2026-11-27). Without a peer every anonymous caller shares one key.
 - **Ids:** 24 random bytes, base64url (192 bits); never in error params or logs.
 - **Offsets:** a chunk is appended with the conditional move of the offset in one transaction, so
   of two calls at one offset one wins. A wrong offset is 409.
@@ -81,6 +84,23 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
 - `ChunkStore`: a store of another database implements it and runs `chunkedUploadSuite`.
 - `keyOf`, `owner` and `probe` (a scanner, ffprobe) per route; `.options(...)` per uploader.
 - Hooks of an upload's life (created, completed, expired) are not there yet (`file-*` todo).
+- `.hook(...)`: the finished file goes to the file service through a file hook (see "The file
+  hook" below); `ruleId` per route passes a rule of the service on.
+
+### Waits are bounded (2026-11-27)
+
+- A completion streams the chunks into the bucket's `put` through a `PassThrough`; a write that
+  fills it waits for `drain`. A `put` that failed before it read (a bucket never connected: its
+  `BucketUnavailableError`) destroyed the stream, `drain` never came, and the last `PATCH` never
+  answered, over real HTTP and through `inject` alike (found by leyyo-site, 2026-11-27). The wait
+  now ends on `drain`, on `close` (the put failed: its error is the answer, 503 for an unavailable
+  bucket) or after the uploader's `completionLeaseMs`, past which another call may take the
+  completion over anyway. The temp file of `as: 'path'` waits the same way.
+- A chunk is read from `rawBody` first (the bytes as sent), else the body as bytes, an
+  `ArrayBuffer` or a text: a server that took the body for text (the in-memory server given
+  `rawBody` only) no longer hands over 0 bytes.
+- The shared suite sends every request with a time limit and has a route without an owner; a
+  hang fails a test instead of the run.
 
 ## Upload validators and the probe (2026-11-26, from leyyo/bucket-mono)
 
@@ -105,3 +125,188 @@ The packages moved here from leyyo/bucket-mono (`@leyyo/bucket-upload`, `@leyyo/
 2026-11-26: they need no storage, and the flow that uses them lives here. Their validator FQNs,
 text root (`leyyo.bucket.error`) and developer error keys (`leyyo.bucket.ffprobe-missing`, ...)
 keep their names, and their tests their `bucket-t…` ids.
+
+## The file hook (2026-11-27)
+
+Files are records of an outside file service; Leyyo keeps none. `@leyyo/file` defines the port,
+`FileHook`, that the service's SDK implements and the application attaches; Leyyo calls it.
+
+### What is the service's, not Leyyo's
+
+- Where a file's bytes and record live, its visibility, its links (public, signed, revoked), who
+  may read it, listing and filtering files, the service's own chunked uploads.
+- Its owners and its state: `newly` after `save`, `claimed` while a record keeps it, and when a
+  `newly` file nobody claimed expires, or a released one is deleted.
+- `ruleId` of a save is an id only the service interprets (who may read the file, how long a
+  `newly` one waits).
+
+### The port
+
+- Required: `pairs(ids)` (many ids in one call; `pair(id)` over it), `save(content, input)` (a
+  `newly` file; `idempotencyKey` gives the same file again, `location` tells where an upload put
+  the bytes), `claim({ owner, files })`, `release({ owner, files? })` (without `files`: every
+  file of the owner) and `delete(ids)`. An owner is `{ urn, id }`: the entity's FQN with its
+  isolation values (`velo.shop.Order:t1`), and the record's id.
+- Optional, each with a flag a caller checks first: `info` and `exists` (`hasInfo`), `content(id,
+range?)` for downloads through the service (`hasContent`), `replace(id, content, { version })`
+  (`hasReplace`). A hook has one when it overrides the method, so the flag can never lie; without
+  it the call is the developer error `leyyo.file.hook.unsupported`.
+- The names follow the SDK of a file service the user has (claim and release, `ruleId`,
+  `idempotencyKey`), so such an SDK implements the hook directly.
+- Every call may come again: `claim`, `release` and `delete` are idempotent.
+
+### The wiring (`prv.6`, `dsr`)
+
+- `AcmeFileHook.create(name?)` of the SDK returns a `FileHookSetup`; `.attach()` adds the hook to
+  `fileHooks`, a pool by name with `main` as the default; a setup left without `.attach()` is
+  attached at bootstrap (`FileHookHost`), which then opens every hook and closes them at shutdown.
+  The setup checks the caller (`attachGuard`, `skipCreator`): only the application attaches.
+- `FileHookMemory` of `@leyyo/file/testing` is for tests only (`prv.6.8`, `prv.6.11`): it keeps the
+  files and every call, deletes a file once its last owner released it, and `expireNewly()` plays
+  the service's expiry.
+- The pool is also on `globalThis` (`FILE_HOOKS_KEY`), so `@leyyo/entity` finds it without a
+  dependency (below).
+
+### Uploads
+
+- `ChunkedUploader.create().store(...).target('frames').hook('main')`: with a target the bytes go
+  to the bucket first and `save` is told where (`location`); without one the temp file (or the
+  buffer) is streamed into `save`. The upload's id is the `idempotencyKey`, so a repeat of the
+  last chunk after a failed handler gets the same file. The handler finds the `FilePair` in
+  `file.pair`; a handler that returns nothing answers it.
+- Without a hook nothing changes: a key, the bytes or a temp file, and no `FilePair`.
+
+### Entities (leyyo/entity-mono)
+
+- `@FileRelation({ hook?, isMany?, isWrapped? })` marks a file field: `FilePortion` (`{ id }`), a
+  list of them, or `FilePortionWrap` (`{ pair: { id }, custom }`; reads give `FileWrap`). Both
+  ways to extend stay: a field of the file itself extends `FilePair`; a field of its use in one
+  record goes into `custom`.
+- A write stores only the ids, checks the files it gains with one `pairs` per hook (a missing
+  file is `RelationNotFoundError`), and writes one `entity.files-changed` event in the record's
+  transaction: per hook the files gained (one `claim`) and lost (one `release`). A removed record
+  releases everything (`release` without files); a trashed one keeps its files, so it can come
+  back, until the trash is purged.
+- The claims go through the outbox only, never straight after the write: the event commits with
+  the record, the relay hands it to `EntityWorker` (in the process, or through the broker), which
+  calls the hook; a failed call fails the event, which is tried again with backoff and parked
+  after `maxAttempts` (logged as an error). Its key is the record's URN with `#files`, so the
+  calls of one record keep their order without waiting behind its other events while the
+  service is down. A direct call after the write was dropped: a failed one left to the outbox
+  could run after a later write's call and claim a file the record had already let go.
+- Reads turn the portions into `FilePair`s through `pairSources.file(hook)`, in parts of
+  `RelationSettings.partSize`, never cached (a link may be signed and expire); a file the service
+  lacks is `?{id}`, as a relation is.
+- `@leyyo/entity` never imports `@leyyo/file`: it reads `fileHooks` on `globalThis` and calls a
+  hook by its shape (`EntityFileHook`), so an application without files installs nothing more.
+  An entity with file fields and no hook attached stops the start
+  (`leyyo.entity.file-hook-missing`, `EntityStoreHost`).
+
+## Downloads, archives and exports (2026-11-27)
+
+`@leyyo/file-download` answers files on routes of `@leyyo/server`; `@leyyo/file-xlsx` adds XLSX
+to its exports. Every answer is a stream: the server writes the chunks of a route with its own
+media type that returns an async iterable as the body, with back pressure, and stops the iterator
+when the client goes away.
+
+### Decisions
+
+- **One decorator for one file and many:** `@FileDownload` reads what the handler returns: a
+  string or `{ key, name? }` is a bucket key, `{ id, name? }` a file of the file hook (a
+  `FilePortion`, a `FilePair`), a list of them a zip. The route's own decorators give the path and
+  the security, which runs first; the decorator is an interceptor tagged `answers-result`.
+- **Headers before bytes:** the file is found (`pairs` in one call per hook, `stat` per key) and
+  every header set before the chunks are returned; a missing file is 404 before the first byte,
+  also in a zip. The bytes are opened only then (`content(id, range)` of the hook, `get` of the
+  bucket), and the content stream of a zip entry only when the archive reaches it.
+- **`Content-Disposition` is `@leyyo/server`'s:** `httpDownload.attach`, one copy (RFC 6266,
+  `filename*` for non-ASCII). `auto` is `inline` only for the types of `mediaTypes.isInlineSafe`
+  (raster images, PDF); SVG, HTML and text are attachments, so a user's file is never a page of
+  the service. `nosniff` on every answer.
+- **Ranges and tags (RFC 9110):** one `bytes` range is answered with 206; several, another unit or
+  a header that does not parse answer the whole file, which the RFC allows, instead of
+  `multipart/byteranges`, which download managers and players rarely ask for. A range past the end
+  is `FileRangeError` of `@leyyo/server` (416, `Content-Range: bytes */size`), one copy with the
+  static files. `If-None-Match` compares weakly (304), `If-Range` strongly.
+- **Entity tags:** a bucket key has the storage's; a file of the hook a hash of its id, its
+  version (when the hook has `info`) or else its size, and its media type. A file service whose
+  `replace` keeps the size changes the version, so a tag never outlives the content.
+- **Redirect by default:** a pair with a signed HTTP(S) `url` answers 302, so the bytes go from the
+  storage to the client; `mode: 'stream'` sends them through the service (a link that must not
+  leave the network, a storage the client cannot reach). A `url` of another scheme is streamed.
+- **Names (file-3):** the decorator's, the handler's, the pair's, else
+  `{service}-{yyyyMMdd-HHmmss}.{ext}` in UTC, never the framework's name. `fileNames` and the
+  table `mediaTypes` live in `@leyyo/file`, so the direct uploads clean names with the same code.
+  An extension of another type is replaced rather than kept (`report.pdf` sent as PNG is
+  `report.png`): a name that says PDF over PNG bytes misleads the user and the OS.
+- **`checkContent`:** reads up to 512 KiB of the start (a second read, also for a range) and
+  compares the probe's type with the stored one: a type the prober finds must be the stored type,
+  a stored type with magic bytes must have them. 409, since the stored file is wrong, not the
+  request. Off by default; the probe at the upload is the first line.
+
+### The zip writer
+
+- Written here, about 300 lines, no dependency. `archiver` (with `zip-stream`,
+  `compress-commons`, `readable-stream`, `lazystream`, ...) brings several packages; `yazl` is
+  small but unmaintained since 2018; `jszip` builds in memory. A download archive needs only
+  stored entries, which take no CPU and no zlib stream per entry.
+- Store only: images, video, PDF and office files are compressed already; deflate would cost CPU
+  for a few percent. An option can come when a use case needs it (`node:zlib` deflate-raw).
+- Data descriptors (bit 3), so an entry is written as it is read; CRC-32 of `node:zlib`
+  (Node.js 22.2+). UTF-8 names (bit 11). ZIP64 only where needed: an entry of unknown size or
+  over 4 GiB, an offset past 4 GiB, more than 65,535 entries; an entry of known size below 4 GiB
+  stays plain, which old tools read. `zip64: 'never'` (the XLSX package) refuses what would need it.
+- An entry whose content is not of the size the service told fails the archive
+  (`ZipEntrySizeError`): the head is gone, so the stream ends and the client sees a broken
+  download rather than a wrong file.
+- Names are unique without case (`a.png`, `A (2).png`), so an archive unpacks the same on macOS
+  and Windows.
+
+### Exports
+
+- `@FileExport({ columns, format, fileName })`: the handler returns rows (an async iterable, a
+  cursor, or a list); each column has a `key`, a `header` (fixed or `(locale) => string`, read
+  once in the caller's language) and an optional `value`. Formats implement `ExportFormat`
+  (`mediaType`, `write(headers, rows)`).
+- CSV (RFC 4180) with a UTF-8 BOM by default (Excel reads UTF-8 only with it) and a `'` before a
+  text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return (OWASP CSV injection);
+  numbers are not touched.
+- XLSX is a workspace of its own so a CSV export installs nothing more; it has no dependency
+  either: SpreadsheetML with inline strings (a shared string table grows with the rows and must
+  be written after the sheet), one sheet, the header bold and frozen, dates as date cells. Chosen
+  over `exceljs` (its streaming writer brings `archiver`, `unzipper`, `jszip` and more) and
+  `xlsx`/SheetJS (whole workbook in memory, its npm package frozen at an old version).
+- A sheet holds 1,048,576 rows: past it the stream ends with `XlsxRowLimitError`; such a list is
+  exported as CSV.
+
+## Direct uploads (2026-11-27)
+
+`@leyyo/file-direct`: the client sends the bytes to a signed `put` link of the bucket, so a
+large file never passes through a pod.
+
+- **A decorator, no setup:** `@DirectUpload(options)` adds `POST <path>` (the link) and
+  `POST <path>/:uploadId/complete` to the method, like `@ChunkedUpload`. There is no state to set
+  up: no store, no sweep, the bucket and the hook are named and found in their pools
+  (`buckets`, `fileHooks`); `ChunkedUploader` needs a setup for its store of chunks.
+  `DirectUploadHost` checks at the start that each route's bucket signs links.
+  `complete` is a segment of its own so `POST <path>/:uploadId` of one route never takes
+  `POST <path>/other` of another route on the same controller.
+- **Stateless:** the upload id is 24 random bytes (base64url) and the declared name; the waiting
+  object's key is `{incomingPrefix}{SHA-256 of the owner, 22 characters}/{id}`, so another
+  caller's completion finds nothing (404, never 403) and a forged id finds nothing either. Nothing
+  is written between the two calls; abandoned objects are removed by a lifecycle rule of the
+  bucket on the incoming prefix.
+- **Checks at both ends:** the declared rules before the link, and again at the completion on
+  what the object is (its size, the media type the link bound); the content rules through
+  `fileProber.check` on the first bytes (a range read) and, for a scan, a stream of the object.
+  A failure deletes the object. The size: `maxSizeBytes` before the link and at the completion,
+  and the link binds the declared size exactly (`contentLengthBytes` of `signUrl`) where the
+  driver can (`canBindSize`); on Azure, which cannot, the completion is the only check.
+- **Driver-agnostic clients:** `DirectUploadLink.headers` holds every header the upload must send
+  as it is (`Content-Type`; `x-goog-content-length-range` on GCS; `x-ms-blob-type` on Azure), read
+  from `bucket.tech`. A method of the bucket that gives these headers would keep the knowledge in
+  the drivers; until then it is here, in one place.
+- **Completion:** the object is copied under its key and the waiting one deleted, then saved
+  through the hook with `location` and the id as `idempotencyKey`; the content given to `save` is
+  opened only when the service reads it, so a service that takes the location never streams. A
+  completion repeated after the move finds the file under its key and gets the same pair.

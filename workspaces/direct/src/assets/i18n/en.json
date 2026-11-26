@@ -1,0 +1,7 @@
+{
+  "leyyo.file.direct.error": {
+    "DirectUploadInvalidError": "The field {{field}} of the upload must be {{expected}}",
+    "DirectUploadNotFoundError": "The upload was not found",
+    "DirectUploadTooLargeError": "An upload may have at most {{maxSizeBytes}} bytes"
+  }
+}

@@ -1,3 +1,4 @@
+import type { FilePair } from '@leyyo/file';
 import type { FileProbe } from '@leyyo/file-upload';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 
@@ -33,6 +34,11 @@ export interface ChunkedFile {
   readonly metadata: Readonly<Record<string, string>>;
   /** The caller who started the upload, when there was one. */
   readonly owner?: string | undefined;
+  /**
+   * The file as the file service saved it, a `newly` file, when the uploader has a file hook
+   * (`.hook(...)`); a record that keeps it sends its id (`FilePortion`) and claims it so.
+   */
+  readonly pair?: FilePair;
   /** `bucket`: the key of the file in the target bucket. */
   readonly key?: string;
   /** `bucket`: the name of the target bucket. */

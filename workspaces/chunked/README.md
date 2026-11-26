@@ -119,6 +119,7 @@ Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 | `keyOf`          | the upload's id                     | the key in the target bucket                                                                             |
 | `owner`          | the `sub` claim of the caller       | who may go on with an upload; without a caller the address is the only key                               |
 | `probe`          | `{}`                                | options of `fileProber.check` (a scanner, ffprobe)                                                       |
+| `ruleId`         | none                                | a rule of the file service, passed to `save` of the uploader's file hook                                 |
 
 `chunkSizeBytes` is not the part size of the storage. The chunks are kept in the database of the
 uploader, and at the end they are streamed in order into the bucket's `put`, whose driver uploads
@@ -134,6 +135,8 @@ through `Upload` of the AWS SDK). A chunk must fit the body limit of the HTTP se
   reach another one): `sqlChunkStore(...)` of `@leyyo/file-chunked-sql`; `memoryChunkStore()` of
   `@leyyo/file-chunked/testing` in tests only. Never a cache: the chunks must survive.
 - `.target(bucket)`: the bucket the finished files go to, by name, token or object; optional.
+- `.hook(hook)`: the file hook of `@leyyo/file` (an optional peer) the finished files are saved
+  through, by name in `fileHooks`, token or object; optional (see "Through a file hook").
 - `.options({ expiresInMs, doneKeepMs, maxActivePerCaller, sweepIntervalMs, completionLeaseMs, tempDir })`:
   24 hours, 1 hour, 10, 1 minute, 10 minutes, `<os.tmpdir()>/leyyo-chunked` by default.
 
@@ -149,6 +152,21 @@ are swept at the start and every `sweepIntervalMs`.
 its form `key` and `bucket`, `bytes`, or `path` with `moveTo(destination)`. A temp file has mode
 0600 and a random name, and is removed when the handler's call ends unless it was moved.
 
+## Through a file hook
+
+With `.hook('main')` every finished file becomes a `newly` file of the file service behind the
+hook: with a target the bytes go to the bucket first and `save` is told where (`location`), without
+one the temp file or the buffer is streamed into `save`. The upload's id is the `idempotencyKey`,
+so a repeat of the last chunk after a failed handler gets the same file. The handler finds the
+`FilePair` in `file.pair`; a handler that returns nothing answers it (200). A record that keeps the
+file sends its id (`FilePortion`), and its repository claims it (`@FileRelation` of
+`@leyyo/entity`). Without a hook nothing changes, and there is no `FilePair`.
+
+```ts
+AcmeFileHook.create().attach(); // the SDK of the file service
+ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('main').attach();
+```
+
 ## What happens when
 
 - A chunk at a wrong offset: 409; the client asks with `HEAD` and goes on.
@@ -157,8 +175,12 @@ its form `key` and `bucket`, `bytes`, or `path` with `moveTo(destination)`. A te
 - Content that breaks the rules: the file and the upload are removed, 422.
 - A handler that fails: the file is removed and the upload given back; the client's retry of the
   last chunk completes it again.
-- More than `maxActivePerCaller` uploads of one caller: 429.
+- More than `maxActivePerCaller` uploads of one caller: 429. An anonymous caller counts by the
+  address of the connection (`peer` of the core's `CallRequest`), never by `X-Forwarded-For`.
 - Another caller, an expired, terminated or unknown upload, or the address on another route: 404.
+- A bucket whose `put` fails (one never connected: 503): the last `PATCH` answers its error. Every
+  wait of a completion is bounded by `completionLeaseMs`; a `PATCH` never hangs.
+- A chunk is read from the request's `rawBody` first, else its body as bytes or text.
 
 The errors are `ChunkedUploadNotFoundError`, `UploadOffsetMismatchError`, `UploadOffsetInvalidError`,
 `ChunkedUploadBusyError`, `ChunkTooLargeError`, `ChunkedUploadTooLargeError`, `ChunkPastLengthError`,
