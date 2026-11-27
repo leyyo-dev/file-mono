@@ -2,10 +2,11 @@ import { container, DeveloperError, Token } from '@leyyo/core';
 import type {
   ChunkStore,
   ChunkWrite,
+  ChunkedUploadAnswer,
   ChunkedUploadRecord,
   ChunkedUploadState,
 } from '@leyyo/file-chunked';
-import { SqlBase, SqlQueryError, sqls, type SqlExecutor } from '@leyyo/sql';
+import { SqlBase, SqlDuplicateError, SqlQueryError, sqls, type SqlExecutor } from '@leyyo/sql';
 import { DIALECTS, type Dialect } from './dialects.ts';
 
 /** Options of `sqlChunkStore`. */
@@ -40,7 +41,23 @@ const COLUMNS = [
   'claimed_until_ms',
   'last_start_bytes',
   'last_digest',
+  'answer',
 ] as const;
+
+/** A column added after the first version of its table. */
+interface AddedColumn {
+  readonly table: string;
+  readonly column: string;
+  readonly type: string;
+}
+
+/**
+ * Columns added after the first version of the tables. `shouldCreateTables` adds them to tables
+ * made before; without it, a table that lacks one stops the start like a missing table.
+ */
+const ADDED_COLUMNS: readonly AddedColumn[] = [
+  { table: 'chunked_uploads', column: 'answer', type: 'TEXT' },
+];
 
 type Row = Record<(typeof COLUMNS)[number], unknown>;
 
@@ -91,6 +108,9 @@ class SqlChunkStore implements ChunkStore {
       for (const statement of d.ddl) {
         await db.execute(statement);
       }
+      for (const added of ADDED_COLUMNS) {
+        await this._addColumn(db, d, added);
+      }
       return;
     }
     try {
@@ -131,6 +151,7 @@ class SqlChunkStore implements ChunkStore {
       record.claimedUntilMs ?? null,
       record.lastStartBytes ?? null,
       record.lastDigest ?? null,
+      record.answer === undefined ? null : JSON.stringify(record.answer),
     ];
     const marks = values.map((_, index) => `{${String(index + 1)}}`).join(', ');
     await this._run(
@@ -210,13 +231,14 @@ class SqlChunkStore implements ChunkStore {
     );
   }
 
-  async finish(id: string, expiresAtMs: number): Promise<void> {
+  async finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void> {
     const { db } = this._connect();
     await db.transaction(async (tx) => {
       await this._run(
         tx,
-        "UPDATE chunked_uploads SET state = 'done', claimed_until_ms = NULL, expires_at_ms = {1} WHERE id = {2}",
-        [expiresAtMs, id],
+        "UPDATE chunked_uploads SET state = 'done', claimed_until_ms = NULL, expires_at_ms = {1}, " +
+          'answer = {2} WHERE id = {3}',
+        [expiresAtMs, answer === undefined ? null : JSON.stringify(answer), id],
       );
       await this._run(tx, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
     });
@@ -288,7 +310,69 @@ class SqlChunkStore implements ChunkStore {
       claimedUntilMs: optionalNumber(row.claimed_until_ms),
       lastStartBytes: optionalNumber(row.last_start_bytes),
       lastDigest: optionalText(row.last_digest),
+      answer: this._answerOf(row.answer),
     };
+  }
+
+  /** The kept answer of a column, or `undefined` when there is none or it is not one. */
+  private _answerOf(value: unknown): ChunkedUploadAnswer | undefined {
+    if (typeof value !== 'string') {
+      return undefined;
+    }
+    const parsed = JSON.parse(value) as Partial<Record<keyof ChunkedUploadAnswer, unknown>>;
+    if (typeof parsed.status !== 'number') {
+      return undefined;
+    }
+    const headers: Record<string, string> = {};
+    if (typeof parsed.headers === 'object' && parsed.headers !== null) {
+      for (const [name, text] of Object.entries(parsed.headers)) {
+        if (typeof text === 'string') {
+          Object.defineProperty(headers, name, { value: text, enumerable: true });
+        }
+      }
+    }
+    return {
+      status: parsed.status,
+      headers,
+      ...(typeof parsed.body === 'string' ? { body: parsed.body } : {}),
+    };
+  }
+
+  /**
+   * Adds a column to a table made before it, when it lacks it. Pods that start together race for
+   * it: a failed statement whose column is there now counts as done; any other failure stays.
+   */
+  private async _addColumn(
+    db: SqlBase,
+    d: Dialect,
+    { table, column, type }: AddedColumn,
+  ): Promise<void> {
+    if (await this._hasColumn(db, table, column)) {
+      return;
+    }
+    try {
+      await db.execute(d.addColumn(table, column, type));
+    } catch (e) {
+      if (
+        !(e instanceof SqlQueryError || e instanceof SqlDuplicateError) ||
+        !(await this._hasColumn(db, table, column))
+      ) {
+        throw e;
+      }
+    }
+  }
+
+  /** Whether a table has a column: a query of a missing one fails. */
+  private async _hasColumn(db: SqlBase, table: string, column: string): Promise<boolean> {
+    try {
+      await db.execute(`SELECT ${column} FROM ${table} WHERE 1 = 0`);
+      return true;
+    } catch (e) {
+      if (e instanceof SqlQueryError) {
+        return false;
+      }
+      throw e;
+    }
   }
 
   /** Runs a statement written with `{n}` markers. */

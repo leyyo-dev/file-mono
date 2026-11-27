@@ -16,6 +16,7 @@ import {
   type HttpRequest,
   type HttpResponseControl,
 } from '@leyyo/server';
+import { answerKeeper } from './answer-keeper.ts';
 import { chunkAssembler, type AssemblyTarget, type Written } from './assembler.ts';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedRoute } from './chunked-upload.ts';
@@ -308,7 +309,8 @@ class UploadFlow {
 
   /**
    * A chunk at another offset: the repeat of the last chunk is answered as it was (an upload
-   * whose handler failed is completed again), anything else is 409.
+   * whose handler failed is completed again, a finished one gets the kept answer of its
+   * completion, one being completed is 423), anything else is 409.
    */
   private async _repeat(
     call: Call,
@@ -324,6 +326,9 @@ class UploadFlow {
     }
     if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
       return this._complete(call, record);
+    }
+    if (record.state === 'done' && record.answer !== undefined) {
+      return answerKeeper.replay(call.response, record.answer);
     }
     return this._settled(call, record);
   }
@@ -402,10 +407,13 @@ class UploadFlow {
       const answer = await call.handler();
       // With a file hook a handler that returns nothing answers the pair of the new file.
       const result = answer === undefined ? pair : answer;
-      await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs);
+      const status = result === undefined ? 204 : 200;
+      const headers = { 'Upload-Offset': String(record.lengthBytes) };
+      const kept = answerKeeper.keep(call, { status, headers }, result);
+      await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs, kept);
       isDone = true;
-      call.response.setStatus(result === undefined ? 204 : 200);
-      call.response.setHeader('Upload-Offset', String(record.lengthBytes));
+      call.response.setStatus(status);
+      call.response.setHeader('Upload-Offset', headers['Upload-Offset']);
       log.debug('upload completed', { uploader: uploader.name, route: call.routeKey });
       return result;
     } catch (e) {

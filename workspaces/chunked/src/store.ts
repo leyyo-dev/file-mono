@@ -37,6 +37,25 @@ export interface ChunkedUploadRecord {
   readonly lastStartBytes?: number | undefined;
   /** The SHA-256 of the last chunk (hex), to answer a repeat of it. */
   readonly lastDigest?: string | undefined;
+  /**
+   * The answer of the completion, kept with a `done` upload so a repeat of its last chunk (the
+   * client lost the answer) gets it again; absent when it was not kept (`CHUNKED_ANSWER_MAX_BYTES`,
+   * `shouldKeepAnswer`).
+   */
+  readonly answer?: ChunkedUploadAnswer | undefined;
+}
+
+/** The answer of a completed upload as its store keeps it. */
+export interface ChunkedUploadAnswer {
+  /** The status of the answer: 200 with a body, 204 without. */
+  readonly status: number;
+  /**
+   * The headers of the upload flow a client reads (`Upload-Offset`); never the headers the
+   * handler set itself (a cookie is a secret, and the answer control cannot read them back).
+   */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The handler's result as JSON text (at most `CHUNKED_ANSWER_MAX_BYTES`); absent for 204. */
+  readonly body?: string | undefined;
 }
 
 /** A chunk to append: where it starts, its bytes and their SHA-256 (hex). */
@@ -89,9 +108,9 @@ export interface ChunkStore {
   release(id: string): Promise<void>;
   /**
    * Marks a claimed upload `done` until `expiresAtMs` and drops its chunks; only its record stays,
-   * to answer a repeat of its last chunk.
+   * with the answer of its completion when given, to answer a repeat of its last chunk.
    */
-  finish(id: string, expiresAtMs: number): Promise<void>;
+  finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void>;
   /** The chunks of an upload in order, one at a time, never all in memory. */
   chunks(id: string): AsyncIterable<Uint8Array>;
   /** Removes an upload and its chunks; nothing when it is gone. */

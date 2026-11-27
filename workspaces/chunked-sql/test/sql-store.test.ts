@@ -61,6 +61,14 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
         await pg.connect();
         await pg.execute('DROP TABLE IF EXISTS chunked_upload_parts');
         await pg.execute('DROP TABLE IF EXISTS chunked_uploads');
+        // chunked_uploads as the first version made it: the store adds the answer column.
+        await pg.execute(
+          'CREATE TABLE chunked_uploads (id TEXT PRIMARY KEY, uploader TEXT NOT NULL, ' +
+            'route TEXT NOT NULL, owner TEXT, caller_key TEXT NOT NULL, length_bytes BIGINT NOT NULL, ' +
+            'offset_bytes BIGINT NOT NULL, metadata TEXT NOT NULL, raw_metadata TEXT, state TEXT NOT NULL, ' +
+            'created_at_ms BIGINT NOT NULL, expires_at_ms BIGINT NOT NULL, claimed_until_ms BIGINT, ' +
+            'last_start_bytes BIGINT, last_digest TEXT)',
+        );
       }
       return ChunkedUploader.create(name)
         .store(sqlChunkStore(pg, { shouldCreateTables: true }))
@@ -133,5 +141,62 @@ describe('sqlChunkStore', () => {
     assert.deepEqual(await store.expired(now + 2000, 10), ['u1']);
     await store.remove('u1');
     assert.equal(await store.find('u1'), undefined);
+  });
+
+  test('[file-t125] a table made before the answer column gains it when the store makes its tables, and a finished upload keeps its answer', async () => {
+    const db = await sqlite();
+    // chunked_uploads as the first version made it, with a row in it.
+    await db.execute(
+      'CREATE TABLE chunked_uploads (id TEXT PRIMARY KEY, uploader TEXT NOT NULL, ' +
+        'route TEXT NOT NULL, owner TEXT, caller_key TEXT NOT NULL, length_bytes INTEGER NOT NULL, ' +
+        'offset_bytes INTEGER NOT NULL, metadata TEXT NOT NULL, raw_metadata TEXT, state TEXT NOT NULL, ' +
+        'created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, claimed_until_ms INTEGER, ' +
+        'last_start_bytes INTEGER, last_digest TEXT)',
+    );
+    await db.execute(
+      'CREATE TABLE chunked_upload_parts (upload_id TEXT NOT NULL, start_bytes INTEGER NOT NULL, ' +
+        'data BLOB NOT NULL, PRIMARY KEY (upload_id, start_bytes))',
+    );
+    const now = Date.now();
+    await db.execute(
+      'INSERT INTO chunked_uploads (id, uploader, route, caller_key, length_bytes, offset_bytes, ' +
+        "metadata, state, created_at_ms, expires_at_ms) VALUES ('old', 'main', 'R.m', 'ip:1', 3, 3, " +
+        "'{}', 'done', ?1, ?2)",
+      [now, now + 60_000],
+    );
+    const lacking = await testTool.rejectionOf(sqlChunkStore(db).open());
+    assert.equal((lacking as DeveloperError).code, 'leyyo.file.chunked.sql.missing-table');
+    const store = sqlChunkStore(db, { shouldCreateTables: true });
+    await store.open();
+    // Twice: a column that is there already is no failure.
+    await sqlChunkStore(db, { shouldCreateTables: true }).open();
+    await sqlChunkStore(db).open();
+    assert.equal((await store.find('old'))?.answer, undefined);
+    await store.create({
+      id: 'u2',
+      uploader: 'main',
+      route: 'R.m',
+      callerKey: 'ip:1',
+      lengthBytes: 3,
+      offsetBytes: 0,
+      metadata: {},
+      state: 'uploading',
+      createdAtMs: now,
+      expiresAtMs: now + 60_000,
+    });
+    const write = { startBytes: 0, bytes: Buffer.from('abc'), digest: 'd', expiresAtMs: now + 1 };
+    assert.equal(await store.append('u2', write), true);
+    assert.equal(await store.claim('u2', now, now + 1000), true);
+    const answer = {
+      status: 200,
+      headers: { 'Upload-Offset': '3' },
+      body: JSON.stringify({ id: 'f1', name: 'a.txt' }),
+    };
+    await store.finish('u2', now + 1000, answer);
+    const done = await store.find('u2');
+    assert.ok(done !== undefined);
+    assert.equal(done.state, 'done');
+    assert.deepEqual(done.answer, answer);
+    await db.close();
   });
 });

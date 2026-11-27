@@ -82,6 +82,8 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     let main: ChunkedUploader;
     const kept: { file?: ChunkedFile; bytes?: Uint8Array; mode?: number } = {};
     const state = { failNext: false };
+    /** The gate of `/slow`: the handler tells it entered, then waits until it is opened. */
+    const gate: { entered?: () => void; open?: Promise<void> } = {};
 
     /** The answer of a completed upload. */
     const answerOf = async (file: ChunkedFile): Promise<Completed> => {
@@ -178,6 +180,34 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
             state.failNext = false;
             return Promise.reject(new BaseError('a broken handler'));
           }
+          return answerOf(file);
+        }
+
+        /** Waits at the gate, so a call can come while the upload is being completed. */
+        @ChunkedUpload({ path: '/slow', chunkSizeBytes: CHUNK, owner: ownerOf })
+        @Output('unknown')
+        async slow(file: ChunkedFile): Promise<Completed> {
+          gate.entered?.();
+          await gate.open;
+          return answerOf(file);
+        }
+
+        /** An answer over CHUNKED_ANSWER_MAX_BYTES: not kept. */
+        @ChunkedUpload({ path: '/large', chunkSizeBytes: CHUNK, owner: ownerOf })
+        @Output('unknown')
+        async large(file: ChunkedFile): Promise<Completed & { readonly padding: string }> {
+          return { ...(await answerOf(file)), padding: 'x'.repeat(70_000) };
+        }
+
+        /** A route whose answer must not be kept (a credential in it). */
+        @ChunkedUpload({
+          path: '/unkept',
+          chunkSizeBytes: CHUNK,
+          owner: ownerOf,
+          shouldKeepAnswer: false,
+        })
+        @Output('unknown')
+        unkept(file: ChunkedFile): Promise<Completed> {
           return answerOf(file);
         }
 
@@ -355,6 +385,83 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
       const last = bytes.subarray(CHUNK);
       assert.equal((await patch(url, CHUNK, last)).status, 200);
       const repeat = await patch(url, CHUNK, last);
+      assert.equal(repeat.status, 200);
+      assert.equal(repeat.headers.get('upload-offset'), String(bytes.length));
+    });
+
+    test('[file-t120] a repeat of the last chunk after completion gets the same status, headers and body', async () => {
+      const bytes = randomBytes(CHUNK + 500);
+      const { url } = await create('/files', bytes.length, { filename: 'lost.bin' });
+      const first = await sendAll(url, bytes);
+      assert.equal(first.status, 200);
+      const answer = (await first.json()) as Completed;
+      for (let round = 0; round < 2; round++) {
+        const repeat = await patch(url, CHUNK, bytes.subarray(CHUNK));
+        assert.equal(repeat.status, 200);
+        assert.equal(repeat.headers.get('upload-offset'), String(bytes.length));
+        assert.equal(repeat.headers.get('tus-resumable'), '1.0.0');
+        assert.deepEqual(await repeat.json(), answer);
+      }
+    });
+
+    test('[file-t121] a repeat of the last chunk while the upload is being completed is 423', async () => {
+      const bytes = randomBytes(CHUNK + 50);
+      const { url } = await create('/slow', bytes.length);
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK))).status, 204);
+      let open = (): void => undefined;
+      gate.open = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const entered = new Promise<void>((resolve) => {
+        gate.entered = resolve;
+      });
+      const completing = patch(url, CHUNK, bytes.subarray(CHUNK));
+      await entered;
+      const busy = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(busy.status, 423);
+      assert.equal(
+        ((await busy.json()) as { name: string }).name,
+        'leyyo.file.chunked.ChunkedUploadBusyError',
+      );
+      open();
+      const done = await completing;
+      assert.equal(done.status, 200);
+      const answer = (await done.json()) as Completed;
+      delete gate.entered;
+      delete gate.open;
+      const repeat = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(repeat.status, 200);
+      assert.deepEqual(await repeat.json(), answer);
+    });
+
+    test('[file-t122] after completion a chunk other than the last is 409, and the repeat still gets the answer', async () => {
+      const bytes = randomBytes(CHUNK + 50);
+      const { url } = await create('/files', bytes.length);
+      const res = await sendAll(url, bytes);
+      const answer = (await res.json()) as Completed;
+      assert.equal((await patch(url, CHUNK, randomBytes(50))).status, 409);
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK))).status, 409);
+      const repeat = await patch(url, CHUNK, bytes.subarray(CHUNK));
+      assert.equal(repeat.status, 200);
+      assert.deepEqual(await repeat.json(), answer);
+    });
+
+    test('[file-t123] an answer over CHUNKED_ANSWER_MAX_BYTES is not kept: the repeat answers 204 with the offset', async () => {
+      const bytes = randomBytes(100);
+      const { url } = await create('/large', bytes.length);
+      const first = await patch(url, 0, bytes);
+      assert.equal(first.status, 200);
+      assert.equal(((await first.json()) as { padding: string }).padding.length, 70_000);
+      const repeat = await patch(url, 0, bytes);
+      assert.equal(repeat.status, 204);
+      assert.equal(repeat.headers.get('upload-offset'), String(bytes.length));
+    });
+
+    test('[file-t124] a route with shouldKeepAnswer false keeps no answer: the repeat answers 204 with the offset', async () => {
+      const bytes = randomBytes(100);
+      const { url } = await create('/unkept', bytes.length);
+      assert.equal((await patch(url, 0, bytes)).status, 200);
+      const repeat = await patch(url, 0, bytes);
       assert.equal(repeat.status, 204);
       assert.equal(repeat.headers.get('upload-offset'), String(bytes.length));
     });

@@ -1,5 +1,5 @@
 import { DeveloperError } from '@leyyo/core';
-import type { ChunkStore, ChunkWrite, ChunkedUploadRecord } from '../store.ts';
+import type { ChunkStore, ChunkWrite, ChunkedUploadAnswer, ChunkedUploadRecord } from '../store.ts';
 
 /** The largest chunk of the memory store: 64 MiB. */
 const MAX_CHUNK_BYTES = 67_108_864;
@@ -99,11 +99,17 @@ class MemoryChunkStore implements ChunkStore {
     return Promise.resolve();
   }
 
-  finish(id: string, expiresAtMs: number): Promise<void> {
+  finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void> {
     const entry = this._entries.get(id);
     if (entry !== undefined) {
       entry.chunks.clear();
-      entry.record = { ...entry.record, state: 'done', claimedUntilMs: undefined, expiresAtMs };
+      entry.record = {
+        ...entry.record,
+        state: 'done',
+        claimedUntilMs: undefined,
+        expiresAtMs,
+        answer: answer === undefined ? undefined : { ...answer, headers: { ...answer.headers } },
+      };
     }
     return Promise.resolve();
   }

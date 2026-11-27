@@ -52,7 +52,29 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   of two calls at one offset one wins. A wrong offset is 409.
 - **Repeats:** the store keeps where the last chunk started and its SHA-256; the same chunk again
   (a lost answer) is answered again without writing it twice, also after the completion, while
-  the finished record is kept (`doneKeepMs`, 1 hour).
+  the finished record is kept (`doneKeepMs`, 1 hour). While the upload is being completed the
+  repeat is 423; any other chunk after the completion is 409.
+- **The kept answer** (file-119, 2026-11-27): `finish` keeps the completion's answer on the
+  record (`ChunkedUploadAnswer`: the status, `Upload-Offset`, the handler's body as JSON text; the
+  `answer` column of `@leyyo/file-chunked-sql`), and a repeat of the last chunk after the
+  completion answers exactly that, so a tus client that lost the first answer still gets its
+  `FilePair`. Before, it got 204 with `Upload-Offset` and no body.
+  - Size: the body is kept up to `CHUNKED_ANSWER_MAX_BYTES`, 64 KiB of UTF-8 JSON. A pair or a
+    small record fits many times; a larger answer would make every finished row heavy for an hour.
+    Above it, or for a body with no JSON form (bytes, a stream), nothing is kept (a warning in the
+    log) and the repeat answers 204 with `Upload-Offset`, which is still a correct tus answer.
+  - Headers: only the flow's own (`Upload-Offset`); the headers a handler sets itself are never
+    kept: the answer control cannot read them back, and a `Set-Cookie` is a secret.
+  - Secrets: the body is kept as it is, also when it holds a signed link (a `thumbUrl`). It goes
+    back only to who may reach the upload (its owner, or the holder of its 192-bit address), lives
+    only as long as the finished record (`doneKeepMs`) and goes with it, and the caller already
+    got the same text; refusing it would break the promise of the repeat. A route whose answer is
+    a credential that must live in one place only sets `shouldKeepAnswer: false`, and its repeat
+    answers 204 with `Upload-Offset`.
+  - The body comes back as parsed JSON and runs through the route's answer again; a class instance
+    of the first answer is the plain object of its JSON form then.
+  - An answer of the handler's own media type (`setContentType`) is kept as its JSON text; the
+    repeat answers it as JSON. A chunked upload route answers JSON in practice.
 - **Completion:** one call of all the pods claims it for `completionLeaseMs` (another gets 423);
   the handler's result is the answer of the last `PATCH`. A failed handler removes the file and
   gives the upload back, so the client's retry of the last chunk completes it again.
@@ -75,7 +97,7 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
 - No `creation-with-upload`, `checksum`, `concatenation` and no `X-HTTP-Method-Override`.
 - The last `PATCH` answers what the handler returns (200 with a body), not always 204;
   tus-js-client takes any 2xx and gives it as `lastResponse`.
-- A repeated last chunk is answered as accepted instead of 409.
+- A repeated last chunk is answered again (the completion's kept answer, else 204) instead of 409.
 - A chunk larger than `chunkSizeBytes` is refused (413) instead of stored in part; tus-js-client
   must be given a `chunkSize`.
 

@@ -70,7 +70,11 @@ const start = async (setup: () => Promise<void>): Promise<string> => {
 };
 
 /** Uploads the PNG in one chunk; the answer of the last chunk. */
-const upload = async (base: string, path: string): Promise<Response> => {
+const upload = async (base: string, path: string): Promise<Response> =>
+  (await uploadAt(base, path)).res;
+
+/** Uploads the PNG in one chunk; the answer of the last chunk and the address of the upload. */
+const uploadAt = async (base: string, path: string): Promise<{ res: Response; url: string }> => {
   const created = await fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
@@ -81,7 +85,12 @@ const upload = async (base: string, path: string): Promise<Response> => {
   });
   assert.equal(created.status, 201);
   const url = new URL(created.headers.get('location') ?? '', base).toString();
-  return fetch(url, {
+  return { res: await patchAt(url), url };
+};
+
+/** Sends the PNG as the one chunk of an upload. */
+const patchAt = (url: string): Promise<Response> =>
+  fetch(url, {
     method: 'PATCH',
     headers: {
       ...tus,
@@ -90,7 +99,6 @@ const upload = async (base: string, path: string): Promise<Response> => {
     },
     body: PNG,
   });
-};
 
 describe('chunked uploads through a file hook', () => {
   test('[file-t62] with a target, the bytes go to the bucket, the hook saves a newly file and the answer is its pair', async () => {
@@ -118,6 +126,22 @@ describe('chunked uploads through a file hook', () => {
     });
     // The bucket keeps the object the service was told about.
     assert.equal((await buckets.get('frames').read(seen.file?.key ?? '')).length, PNG.length);
+  });
+
+  test('[file-t126] a client that lost the answer gets the same pair again by repeating the last chunk; the file is saved once', async () => {
+    const hook = FileHookMemory.create().attach();
+    const base = await start(() => {
+      ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
+      return Promise.resolve();
+    });
+    const { res, url } = await uploadAt(base, '/plain');
+    assert.equal(res.status, 200);
+    const pair = (await res.json()) as FilePair;
+    const repeat = await patchAt(url);
+    assert.equal(repeat.status, 200);
+    assert.deepEqual(await repeat.json(), pair);
+    assert.equal(hook.calls.filter((c) => c.op === 'save').length, 1);
+    testMatch.same(hook.ids, [pair.id]);
   });
 
   test('[file-t63] without a target the hook saves the temp file; a handler that answers keeps its answer', async () => {

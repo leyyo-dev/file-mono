@@ -80,6 +80,13 @@ export interface ChunkedUploadOptions {
   readonly ruleId?: string;
   /** Options of `fileProber.check` (a scanner, ffprobe). */
   readonly probe?: ProbeCheckOptions;
+  /**
+   * Whether the answer of the completion is kept with the finished upload (`doneKeepMs`, 1 hour
+   * by default), so a repeat of the last chunk after a lost answer gets it again; `true` by
+   * default. Set `false` when the handler answers a credential that must live in one place only
+   * (a long-lived signed link, a token): a repeat then answers 204 with `Upload-Offset`.
+   */
+  readonly shouldKeepAnswer?: boolean;
 }
 
 /** The options of a route as the flow reads them, with their defaults. */
@@ -127,6 +134,9 @@ function validateOptions(given: ChunkedUploadOptions | undefined): void {
     !(ChunkedFileFormItems as readonly string[]).includes(options.as)
   ) {
     fail('as', ChunkedFileFormItems.join(', '));
+  }
+  if (options.shouldKeepAnswer !== undefined && typeof options.shouldKeepAnswer !== 'boolean') {
+    fail('shouldKeepAnswer', 'a boolean');
   }
   if (options.as === 'buffer') {
     if (options.maxSizeBytes === undefined || options.maxSizeBytes > CHUNKED_BUFFER_MAX_BYTES) {

@@ -108,18 +108,19 @@ Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 
 ## Options of the route
 
-| Option           | Default                             | What it does                                                                                             |
-| ---------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `chunkSizeBytes` | required                            | the largest `PATCH` body (413 past it); the client's `chunkSize` is at most this                         |
-| `maxSizeBytes`   | 1 GiB                               | the largest upload (`Upload-Length`, 413 at the creation); required with `as: 'buffer'`, 256 MiB at most |
-| `path`           | `''`                                | below the class's base path                                                                              |
-| `uploader`       | `main`                              | the `ChunkedUploader` of the route                                                                       |
-| `as`             | `bucket` with a target, else `path` | how the handler gets the file: its key, its bytes or a temp file                                         |
-| `rules`          | none                                | `declared` checked at the creation, `content` at the end (`fileProber.check`)                            |
-| `keyOf`          | the upload's id                     | the key in the target bucket                                                                             |
-| `owner`          | the `sub` claim of the caller       | who may go on with an upload; without a caller the address is the only key                               |
-| `probe`          | `{}`                                | options of `fileProber.check` (a scanner, ffprobe)                                                       |
-| `ruleId`         | none                                | a rule of the file service, passed to `save` of the uploader's file hook                                 |
+| Option             | Default                             | What it does                                                                                             |
+| ------------------ | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `chunkSizeBytes`   | required                            | the largest `PATCH` body (413 past it); the client's `chunkSize` is at most this                         |
+| `maxSizeBytes`     | 1 GiB                               | the largest upload (`Upload-Length`, 413 at the creation); required with `as: 'buffer'`, 256 MiB at most |
+| `path`             | `''`                                | below the class's base path                                                                              |
+| `uploader`         | `main`                              | the `ChunkedUploader` of the route                                                                       |
+| `as`               | `bucket` with a target, else `path` | how the handler gets the file: its key, its bytes or a temp file                                         |
+| `rules`            | none                                | `declared` checked at the creation, `content` at the end (`fileProber.check`)                            |
+| `keyOf`            | the upload's id                     | the key in the target bucket                                                                             |
+| `owner`            | the `sub` claim of the caller       | who may go on with an upload; without a caller the address is the only key                               |
+| `probe`            | `{}`                                | options of `fileProber.check` (a scanner, ffprobe)                                                       |
+| `ruleId`           | none                                | a rule of the file service, passed to `save` of the uploader's file hook                                 |
+| `shouldKeepAnswer` | `true`                              | keep the completion's answer to answer a repeat of the last chunk again (see "What happens when")        |
 
 `chunkSizeBytes` is not the part size of the storage. The chunks are kept in the database of the
 uploader, and at the end they are streamed in order into the bucket's `put`, whose driver uploads
@@ -170,7 +171,16 @@ ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('mai
 ## What happens when
 
 - A chunk at a wrong offset: 409; the client asks with `HEAD` and goes on.
-- The same last chunk again (a lost answer): answered again, never written twice.
+- The same last chunk again (a lost answer): answered again, never written twice. After the
+  completion it gets the completion's answer as it was: its status (200 or 204), `Upload-Offset`
+  and the handler's body (a `FilePair` with a file hook), for `doneKeepMs` (1 hour). The body is
+  kept as JSON with the finished upload, at most `CHUNKED_ANSWER_MAX_BYTES` (64 KiB); a larger
+  body, one with no JSON form (bytes, a stream) or a route with `shouldKeepAnswer: false` keeps
+  none, and the repeat answers 204 with `Upload-Offset`. Headers the handler set itself (a cookie)
+  are never kept. A route whose answer holds a credential that must live in one place only (a
+  long-lived signed link, a token) sets `shouldKeepAnswer: false`.
+- The same last chunk while the upload is being completed: 423. Another chunk after the
+  completion: 409.
 - Two calls with the last chunk at once: one completes, the other gets 423.
 - Content that breaks the rules: the file and the upload are removed, 422.
 - A handler that fails: the file is removed and the upload given back; the client's retry of the

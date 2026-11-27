@@ -36,5 +36,6 @@ export {
   UploadOffsetMismatchError,
 } from './errors/index.ts';
 export { ChunkedUploadHost } from './host.ts';
-export type { ChunkStore, ChunkWrite, ChunkedUploadRecord } from './store.ts';
+export type { ChunkStore, ChunkWrite, ChunkedUploadAnswer, ChunkedUploadRecord } from './store.ts';
+export { CHUNKED_ANSWER_MAX_BYTES } from './answer-keeper.ts';
 export { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION } from './tus.ts';
