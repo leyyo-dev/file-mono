@@ -7,7 +7,8 @@ nothing a CI runs needs it.
 
 ## Dependencies
 
-- `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket` and `@leyyo/sql` come from
+- `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket`, `@leyyo/sql` and
+  `@leyyo/document` come from
   the registry; they are peer dependencies of the packages that use them, and dev dependencies
   for their own tests. The packages of this repository are linked with `"*"`.
 - `@leyyo/file` in `workspaces/base` is the base of the repository (the leyyo `mon.3.11` rule):
@@ -51,7 +52,7 @@ from leyyo/bucket-mono, where they were made.
 - Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-testing`;
   the test file attaches the HTTP server and the uploaders (only the application attaches).
 - Servers of the leyyo catalog run when their keys are set: `SQL_POSTGRES_*` (ly-postgres),
-  `SQL_MYSQL_*` (ly-mysql; ly-tidb through the same keys), `SQL_MSSQL_*` (ly-mssql) and
+  `SQL_MYSQL_*` (ly-mysql), `NEWSQL_TIDB_*` (ly-tidb, through `@leyyo/newsql-tidb`), `SQL_MSSQL_*` (ly-mssql) and
   `SQL_ORACLE_*` (ly-oracle) for the SQL store, `BUCKET_MINIO_*` (ly-minio) for a target bucket.
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
 

@@ -23,8 +23,10 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   over a limit or `as: 'bucket'` without a target stops the start.
 - **Chunks in a database, always:** the next chunk of an upload may reach another pod, so the
   sessions and the chunks live in a database every pod shares (`ChunkStore`), never in a pod's
-  memory, a temp folder or a cache (`g:cas.1.3:r`). `@leyyo/file-chunked-sql` is the first store;
-  the memory store is for tests only (`/testing`, `prv.6.11`).
+  memory, a temp folder or a cache (`g:cas.1.3:r`). `@leyyo/file-chunked-sql` is the first store,
+  `@leyyo/file-chunked-document` the second (2026-11-28: a chunk document first, then the
+  upload's offset moved with its CAS, the chain of chunks kept by nonces, so no transaction is
+  needed); the memory store is for tests only (`/testing`, `prv.6.11`).
 - **Target optional:** with a target bucket the chunks are streamed in order into its `put` at the
   end, so the storage's own multipart upload runs under it (S3 and every S3-compatible storage,
   and every other driver of `@leyyo/bucket`); the handler gets the key. Without one the route

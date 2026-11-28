@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-sql",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "The store of chunked uploads on a SQL connection of @leyyo/sql: sessions and chunks in two tables (PostgreSQL, CockroachDB, YugabyteDB, SQLite, MySQL, MariaDB, TiDB, SQL Server, Oracle)",
   "keywords": [
     "leyyo",
@@ -69,6 +69,8 @@
     "@leyyo/file-probe": "*",
     "@leyyo/file-testing": "*",
     "@leyyo/file-upload": "*",
+    "@leyyo/newsql": "^2.0.18",
+    "@leyyo/newsql-tidb": "^2.0.14",
     "@leyyo/server": "^2.0.42",
     "@leyyo/server-node": "^2.0.14",
     "@leyyo/sql": "^2.0.25",

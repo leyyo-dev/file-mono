@@ -5,6 +5,7 @@ import { testTool } from '@leyyo/core/testing';
 import { sqls, type SqlBase } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
 import { SqlMysql } from '@leyyo/sql-mysql';
+import { NewsqlTidb } from '@leyyo/newsql-tidb';
 import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
@@ -100,21 +101,60 @@ function serverSuite(
     return;
   }
   let db: SqlBase | undefined;
+  /** The connection of the suite, its tables dropped on the first use. */
+  const connected = async (): Promise<SqlBase> => {
+    if (db === undefined) {
+      db = connect(host);
+      await db.connect();
+      for (const table of TABLES) {
+        await db.execute(drop(table));
+      }
+    }
+    return db;
+  };
   chunkedUploadSuite(label, {
     server,
-    uploader: async (name: string, options: ChunkedUploaderOptions) => {
-      if (db === undefined) {
-        db = connect(host);
-        await db.connect();
-        for (const table of TABLES) {
-          await db.execute(drop(table));
-        }
-      }
-      return ChunkedUploader.create(name)
-        .store(sqlChunkStore(db, { shouldCreateTables: true }))
+    uploader: async (name: string, options: ChunkedUploaderOptions) =>
+      ChunkedUploader.create(name)
+        .store(sqlChunkStore(await connected(), { shouldCreateTables: true }))
         .options(options)
-        .attach();
-    },
+        .attach(),
+  });
+  describe(`${label}: the largest chunk`, () => {
+    test('[file-t137] a chunk of maxChunkBytes is appended in one row and read back whole', async () => {
+      const store = sqlChunkStore(await connected(), { shouldCreateTables: true });
+      await store.open();
+      const size = store.maxChunkBytes;
+      const now = Date.now();
+      const id = `largest-${String(now)}`;
+      await store.create({
+        id,
+        uploader: 'main',
+        route: 'R.m',
+        callerKey: 'ip:1',
+        lengthBytes: size,
+        offsetBytes: 0,
+        metadata: {},
+        state: 'uploading',
+        createdAtMs: now,
+        expiresAtMs: now + 60_000,
+      });
+      const bytes = Buffer.alloc(size, 7);
+      const written = await store.append(id, {
+        startBytes: 0,
+        bytes,
+        digest: 'largest',
+        expiresAtMs: now + 60_000,
+      });
+      assert.equal(written, true);
+      let read = 0;
+      for await (const chunk of store.chunks(id)) {
+        read += chunk.byteLength;
+        assert.equal(chunk[chunk.byteLength - 1], 7);
+      }
+      assert.equal(read, size);
+      await store.remove(id);
+    }, 120_000);
   });
 }
 
@@ -132,6 +172,24 @@ serverSuite(
         database: env('SQL_MYSQL_DATABASE', 'leyyo_test'),
         user: env('SQL_MYSQL_USER', 'root'),
         password: env('SQL_MYSQL_PASSWORD', ''),
+      })
+      .attach(),
+  (table) => `DROP TABLE IF EXISTS ${table}`,
+);
+
+// TiDB of the leyyo catalog (ly-tidb) when NEWSQL_TIDB_HOST is set: its own driver, so the
+// store takes TiDB's dialect and its largest chunk (a row within txn-entry-size-limit).
+serverSuite(
+  'sql store on tidb',
+  'NEWSQL_TIDB_HOST',
+  (host) =>
+    NewsqlTidb.create('chunked-tidb')
+      .configure({
+        host,
+        port: Number(env('NEWSQL_TIDB_PORT', '34000')),
+        database: env('NEWSQL_TIDB_DATABASE', 'test'),
+        user: env('NEWSQL_TIDB_USER', 'root'),
+        password: env('NEWSQL_TIDB_PASSWORD', ''),
       })
       .attach(),
   (table) => `DROP TABLE IF EXISTS ${table}`,
