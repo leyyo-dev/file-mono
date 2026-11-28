@@ -147,7 +147,9 @@ through `Upload` of the AWS SDK). A chunk must fit the body limit of the HTTP se
 `chunkedUploaders` holds them (`get`, `find`, `list`). `ChunkedUploadHost` starts them when the
 application gets ready: a setup never attached, a route naming a missing uploader, a chunk over the
 store's or the server's limit, or `as: 'bucket'` without a target stops the start. Expired uploads
-are swept at the start and every `sweepIntervalMs`.
+are swept at the start and every `sweepIntervalMs`, on a loop of `backgroundWork` (`@leyyo/core`);
+a running sweep is deferred work, so the stop of the application waits for it before the store
+closes.
 
 ## Events of an upload
 

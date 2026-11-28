@@ -82,8 +82,9 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   uploader (10, 429 past it), `Upload-Metadata` at most 64 keys and 8 KiB, the memory store at most
   10,000 uploads.
 - **Expiry:** an upload lives `expiresInMs` (24 hours) after its last chunk; expired uploads and
-  their chunks are swept at the start and every `sweepIntervalMs` (a light, unref'd timer, like
-  the sweeps of leyyo/bucket-mono; the scheduler is not needed for one query a minute), and an
+  their chunks are swept at the start and every `sweepIntervalMs` (a light loop of `backgroundWork`
+  of `@leyyo/core`, like the sweeps of leyyo/bucket-mono, and a running sweep is deferred work the
+  stop of the application waits for; the scheduler is not needed for one query a minute), and an
   expired one met by a call is removed then.
 - **Errors:** one class per kind, extending the HTTP class of its status, with texts in
   `assets/i18n/en.json`; every answer, errors too, carries `Tus-Resumable`.
