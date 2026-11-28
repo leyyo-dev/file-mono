@@ -166,7 +166,7 @@ serverSuite(
         host,
         port: Number(env('SQL_ORACLE_PORT', '31521')),
         database: env('SQL_ORACLE_DATABASE', 'FREEPDB1'),
-        user: env('SQL_ORACLE_USER', 'yelmer'),
+        user: env('SQL_ORACLE_USER', 'leyyo'),
         password: env('SQL_ORACLE_PASSWORD', ''),
       })
       .attach(),

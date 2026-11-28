@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-sql",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "The store of chunked uploads on a SQL connection of @leyyo/sql: sessions and chunks in two tables (PostgreSQL, CockroachDB, YugabyteDB, SQLite, MySQL, MariaDB, TiDB, SQL Server, Oracle)",
   "keywords": [
     "leyyo",
