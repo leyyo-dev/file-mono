@@ -1,6 +1,14 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { attachGuard, container, DeveloperError, logger, Token } from '@leyyo/core';
+import {
+  attachGuard,
+  backgroundWork,
+  container,
+  DeveloperError,
+  logger,
+  Token,
+  type StopWork,
+} from '@leyyo/core';
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
 import type { FileHook, FileHookPool } from '@leyyo/file';
 import type { ChunkStore } from './store.ts';
@@ -96,7 +104,7 @@ export class ChunkedUploader {
   private _target: BucketBase | undefined;
   private readonly _hookRef: FileHookRef | undefined;
   private _hook: FileHook | undefined;
-  private _timer: NodeJS.Timeout | undefined;
+  private _stopSweeps: StopWork | undefined;
   private _isOpen = false;
 
   /** @internal */
@@ -229,19 +237,25 @@ export class ChunkedUploader {
     await this.sweep();
     const every = this.settings.sweepIntervalMs;
     if (every > 0) {
-      this._timer = setInterval(() => {
-        this.sweep().catch((e: unknown) => {
-          log.warn('sweep failed', { uploader: this.name, error: e });
-        });
-      }, every);
-      this._timer.unref();
+      this._stopSweeps = backgroundWork.every(
+        'leyyo.file.chunked.ChunkedUploader.sweep',
+        every,
+        () => {
+          const work = this.sweep().catch((e: unknown) => {
+            log.warn('sweep failed', { uploader: this.name, error: e });
+          });
+          // Deferred work: the stop waits for a sweep still removing uploads before the store closes.
+          backgroundWork.defer(work);
+          return work;
+        },
+      );
     }
   }
 
-  /** Stops the timer of the sweep. */
+  /** Stops the loop of the sweep. */
   close(): Promise<void> {
-    clearInterval(this._timer);
-    this._timer = undefined;
+    this._stopSweeps?.();
+    this._stopSweeps = undefined;
     this._isOpen = false;
     return Promise.resolve();
   }

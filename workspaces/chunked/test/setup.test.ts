@@ -1,6 +1,6 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { DeveloperError, provider } from '@leyyo/core';
+import { backgroundWork, DeveloperError, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { buckets } from '@leyyo/bucket';
@@ -16,6 +16,7 @@ import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 
 afterEach(() => {
   chunkedUploaders.$testReset();
+  backgroundWork.$testReset();
   provider.$testClear('http-server');
   buckets.$testReset();
 });
@@ -150,5 +151,37 @@ describe('the start checks of @ChunkedUpload', () => {
         JSON.stringify(options),
       );
     }
+  });
+});
+
+describe('the sweep of an uploader', () => {
+  test('[file-t133] a running sweep is deferred work of backgroundWork, so the stop waits for it', async () => {
+    const store = memoryChunkStore();
+    let calls = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The sweep at open answers at once; the next one waits until the test releases it.
+    const holding: ChunkStore = Object.assign(Object.create(store) as ChunkStore, {
+      expired: async (nowMs: number, limit: number) => {
+        calls++;
+        if (calls > 1) {
+          await held;
+        }
+        return store.expired(nowMs, limit);
+      },
+    });
+    const uploader = ChunkedUploader.create('held')
+      .store(holding)
+      .options({ sweepIntervalMs: 20 })
+      .attach();
+    await uploader.open();
+    await testTool.until(() => calls === 2, { timeoutMs: 1000 });
+    assert.equal(backgroundWork.pending, 1);
+    await uploader.close();
+    release();
+    await backgroundWork.settle();
+    assert.equal(backgroundWork.pending, 0);
   });
 });
