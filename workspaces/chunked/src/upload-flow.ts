@@ -32,6 +32,7 @@ import { TusVersionUnsupportedError } from './errors/tus-version-unsupported.err
 import { UploadOffsetMismatchError } from './errors/upload-offset-mismatch.error.ts';
 import type { ChunkedUploadRecord } from './store.ts';
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
+import { uploadEvents } from './upload-events.ts';
 
 const log = logger.named('leyyo.file.chunked.UploadFlow');
 
@@ -151,6 +152,7 @@ class UploadFlow {
       expiresAtMs: nowMs + uploader.settings.expiresInMs,
     };
     await uploader.store.create(record);
+    await uploadEvents.emit(uploader, 'created', uploadEvents.createdOf(record));
     response.setStatus(201);
     // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
     response.setHeader('Tus-Version', TUS_VERSION);
@@ -354,8 +356,9 @@ class UploadFlow {
    * @throws {ChunkedUploadNotFoundError} 404.
    */
   private async _find(call: Call): Promise<ChunkedUploadRecord> {
+    const { uploader } = call;
     const id = call.request.params['uploadId'] ?? '';
-    const record = id === '' ? undefined : await call.uploader.store.find(id);
+    const record = id === '' ? undefined : await uploader.store.find(id);
     if (
       record?.route !== call.routeKey ||
       (record.owner !== undefined && record.owner !== call.owner)
@@ -363,7 +366,8 @@ class UploadFlow {
       throw new ChunkedUploadNotFoundError();
     }
     if (record.expiresAtMs <= Date.now()) {
-      await call.uploader.store.remove(record.id);
+      await uploader.store.remove(id);
+      await uploadEvents.emit(uploader, 'expired', { uploader: uploader.name, ids: [id] });
       throw new ChunkedUploadNotFoundError();
     }
     return record;
@@ -412,6 +416,7 @@ class UploadFlow {
       const kept = answerKeeper.keep(call, { status, headers }, result);
       await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs, kept);
       isDone = true;
+      await uploadEvents.emit(uploader, 'completed', uploadEvents.completedOf(record, file));
       call.response.setStatus(status);
       call.response.setHeader('Upload-Offset', headers['Upload-Offset']);
       log.debug('upload completed', { uploader: uploader.name, route: call.routeKey });

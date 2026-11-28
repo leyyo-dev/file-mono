@@ -4,6 +4,11 @@ import { attachGuard, container, DeveloperError, logger, Token } from '@leyyo/co
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
 import type { FileHook, FileHookPool } from '@leyyo/file';
 import type { ChunkStore } from './store.ts';
+import {
+  uploadEvents,
+  type ChunkedUploadEvents,
+  type ChunkedUploadListener,
+} from './upload-events.ts';
 
 const log = logger.named('leyyo.file.chunked.ChunkedUploader');
 
@@ -181,6 +186,22 @@ export class ChunkedUploader {
     return this._hook;
   }
 
+  /**
+   * Listens to an event of the uploader's uploads, in this process only; returns what removes the
+   * listener. `created` when an upload session opened, `completed` when its parts were put
+   * together and handed over (the key of the stored object, the pair of the file hook), `expired`
+   * once per sweep with the ids it removed (not sent when it removed none), and with the one id
+   * when a call finds an expired upload and removes it. Listeners run after
+   * the state was stored and are awaited; one that throws is logged and never fails the upload or
+   * the sweep. Every pod sends the events of the calls and the sweeps it ran itself.
+   */
+  on<E extends keyof ChunkedUploadEvents>(
+    event: E,
+    listener: ChunkedUploadListener<E>,
+  ): () => void {
+    return uploadEvents.on(this, event, listener);
+  }
+
   /** Whether `open` ran. */
   get isOpen(): boolean {
     return this._isOpen;
@@ -230,21 +251,22 @@ export class ChunkedUploader {
    * many. The timer runs it; a test calls it with a time.
    */
   async sweep(nowMs: number = Date.now()): Promise<number> {
-    let removed = 0;
+    const removed: string[] = [];
     for (;;) {
       const ids = await this.store.expired(nowMs, SWEEP_BATCH);
       for (const id of ids) {
         await this.store.remove(id);
+        removed.push(id);
       }
-      removed += ids.length;
       if (ids.length < SWEEP_BATCH) {
         break;
       }
     }
-    if (removed > 0) {
-      log.info('expired uploads removed', { uploader: this.name, removed });
+    if (removed.length > 0) {
+      log.info('expired uploads removed', { uploader: this.name, removed: removed.length });
+      await uploadEvents.emit(this, 'expired', { uploader: this.name, ids: removed });
     }
-    return removed;
+    return removed.length;
   }
 
   /** The file hook of the reference (`prv.6.3`), from `@leyyo/file`, an optional peer. */
