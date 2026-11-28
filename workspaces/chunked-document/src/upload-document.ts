@@ -1,5 +1,6 @@
 import type {
   ChunkedUploadAnswer,
+  ChunkedUploadMultipart,
   ChunkedUploadRecord,
   ChunkedUploadState,
 } from '@leyyo/file-chunked';
@@ -7,8 +8,8 @@ import type { DocumentValue } from '@leyyo/document';
 
 /**
  * An upload record as a document of `chunked_uploads` and back: the fields of the record, the
- * metadata and the kept answer as JSON text (a metadata name the client chose never becomes a
- * field name of the store).
+ * metadata, the kept answer and the multipart upload as JSON text (a metadata name the client
+ * chose never becomes a field name of the store).
  */
 class UploadDocument {
   /** The document of a record; the metadata and the answer as JSON text, keyed by any name. */
@@ -30,6 +31,7 @@ class UploadDocument {
       ...(record.lastStartBytes === undefined ? {} : { lastStartBytes: record.lastStartBytes }),
       ...(record.lastDigest === undefined ? {} : { lastDigest: record.lastDigest }),
       ...(record.answer === undefined ? {} : { answer: JSON.stringify(record.answer) }),
+      ...(record.multipart === undefined ? {} : { multipart: JSON.stringify(record.multipart) }),
     };
   }
 
@@ -59,6 +61,28 @@ class UploadDocument {
       lastStartBytes: this.numberOf(value['lastStartBytes']),
       lastDigest: this.textOf(value['lastDigest']),
       answer: this._answerOf(value['answer']),
+      multipart: this.multipartOf(value['multipart']),
+    };
+  }
+
+  /** The multipart upload of a field, or `undefined` when there is none or it is not one. */
+  multipartOf(value: unknown): ChunkedUploadMultipart | undefined {
+    if (typeof value !== 'string') {
+      return undefined;
+    }
+    const parsed = JSON.parse(value) as Partial<Record<keyof ChunkedUploadMultipart, unknown>>;
+    if (
+      typeof parsed.key !== 'string' ||
+      typeof parsed.uploadId !== 'string' ||
+      typeof parsed.partBytes !== 'number'
+    ) {
+      return undefined;
+    }
+    return {
+      key: parsed.key,
+      uploadId: parsed.uploadId,
+      partBytes: parsed.partBytes,
+      ...(parsed.isAssembled === true ? { isAssembled: true } : {}),
     };
   }
 

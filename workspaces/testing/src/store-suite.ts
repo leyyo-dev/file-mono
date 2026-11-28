@@ -1,0 +1,141 @@
+import { describe, test } from 'vitest';
+import { strict as assert } from 'node:assert';
+import { testMatch } from '@leyyo/core/testing';
+import type { ChunkStore, ChunkedUploadRecord } from '@leyyo/file-chunked';
+
+/** What the store suite runs on: a new store of the case, opened by the suite. */
+export interface ChunkStoreSuiteSetup {
+  /** A new store with its tables or collections made: `() => sqlChunkStore(db, { shouldCreateTables: true })`. */
+  readonly store: () => Promise<ChunkStore>;
+}
+
+let count = 0;
+
+/** A new upload record of `lengthBytes`, uploading, with a multipart upload when given. */
+const recordOf = (lengthBytes: number, partBytes?: number): ChunkedUploadRecord => {
+  count++;
+  const now = Date.now();
+  const id = `store-suite-${String(now)}-${String(count)}`;
+  return {
+    id,
+    uploader: 'main',
+    route: 'Files.upload',
+    callerKey: 'u-1',
+    lengthBytes,
+    offsetBytes: 0,
+    metadata: {},
+    state: 'uploading',
+    createdAtMs: now,
+    expiresAtMs: now + 60_000,
+    ...(partBytes === undefined
+      ? {}
+      : { multipart: { key: `files/${id}`, uploadId: `up-${id}`, partBytes } }),
+  };
+};
+
+/** The bytes of a chunk: `size` bytes of `value`. */
+const bytesOf = (size: number, value: number): Uint8Array => new Uint8Array(size).fill(value);
+
+/** Every byte of the chunks of an upload from `fromBytes`, as one array. */
+const readAll = async (store: ChunkStore, id: string, fromBytes: number): Promise<number[]> => {
+  const all: number[] = [];
+  for await (const chunk of store.chunks(id, fromBytes)) {
+    all.push(...chunk);
+  }
+  return all;
+};
+
+/**
+ * The shared tests of the calls of a chunk store for native parts (the parts a target bucket
+ * keeps): the multipart upload of a record, the kept parts, the chunks dropped up to a part and
+ * read from an offset. Run it once per store: `chunkStoreSuite('sqlite', { store: ... })`.
+ */
+export function chunkStoreSuite(label: string, setup: ChunkStoreSuiteSetup): void {
+  describe(`chunk store (${label})`, () => {
+    /** A new opened store. */
+    const opened = async (): Promise<ChunkStore> => {
+      const store = await setup.store();
+      await store.open();
+      return store;
+    };
+
+    /** Appends chunks of the sizes, each of its own byte value (1, 2, ...), in order. */
+    const appendAll = async (
+      store: ChunkStore,
+      record: ChunkedUploadRecord,
+      sizes: readonly number[],
+    ): Promise<void> => {
+      let start = 0;
+      for (const [index, size] of sizes.entries()) {
+        const isAppended = await store.append(record.id, {
+          startBytes: start,
+          bytes: bytesOf(size, index + 1),
+          digest: `d${String(index)}`,
+          expiresAtMs: record.expiresAtMs,
+        });
+        assert.equal(isAppended, true);
+        start += size;
+      }
+    };
+
+    test('[file-t143] a record keeps its multipart upload, marked assembled on its own; one without has none', async () => {
+      const store = await opened();
+      const plain = recordOf(10);
+      const native = recordOf(10, 4);
+      await store.create(plain);
+      await store.create(native);
+      assert.equal((await store.find(plain.id))?.multipart, undefined);
+      assert.deepEqual((await store.find(native.id))?.multipart, native.multipart);
+      await store.markAssembled(native.id);
+      await store.markAssembled(plain.id);
+      assert.deepEqual((await store.find(native.id))?.multipart, {
+        ...native.multipart,
+        isAssembled: true,
+      });
+      assert.equal((await store.find(plain.id))?.multipart, undefined);
+      await store.remove(plain.id);
+      await store.remove(native.id);
+    });
+
+    test('[file-t144] a kept part drops the chunks that end at or before its end; the chunks are read from an offset, the first one cut', async () => {
+      const store = await opened();
+      const record = recordOf(10, 4);
+      await store.create(record);
+      // Chunks [0,3) of 1, [3,6) of 2, [6,10) of 3.
+      await appendAll(store, record, [3, 3, 4]);
+      await store.keepPart(record.id, { partNumber: 1, etag: 'e1', sizeBytes: 4, endBytes: 4 });
+      // The chunk of [0,3) is dropped; [3,6) holds the 5th byte on.
+      assert.deepEqual(await readAll(store, record.id, 4), [2, 2, 3, 3, 3, 3]);
+      assert.deepEqual(await readAll(store, record.id, 6), [3, 3, 3, 3]);
+      // Writing a number again replaces its part.
+      await store.keepPart(record.id, { partNumber: 1, etag: 'e1b', sizeBytes: 4, endBytes: 4 });
+      await store.keepPart(record.id, { partNumber: 2, etag: 'e2', sizeBytes: 4, endBytes: 8 });
+      testMatch.like(await store.parts(record.id), [
+        { partNumber: 1, etag: 'e1b', sizeBytes: 4, endBytes: 4 },
+        { partNumber: 2, etag: 'e2', sizeBytes: 4, endBytes: 8 },
+      ]);
+      assert.equal((await store.parts(record.id)).length, 2);
+      assert.deepEqual(await readAll(store, record.id, 8), [3, 3]);
+      await store.remove(record.id);
+    });
+
+    test('[file-t145] finishing or removing an upload drops its kept parts', async () => {
+      const store = await opened();
+      const done = recordOf(8, 4);
+      const removed = recordOf(8, 4);
+      for (const record of [done, removed]) {
+        await store.create(record);
+        await appendAll(store, record, [8]);
+        await store.keepPart(record.id, { partNumber: 1, etag: 'e', sizeBytes: 4, endBytes: 4 });
+      }
+      assert.equal(await store.claim(done.id, Date.now(), Date.now() + 60_000), true);
+      await store.finish(done.id, Date.now() + 60_000);
+      assert.deepEqual(await store.parts(done.id), []);
+      testMatch.like(await store.find(done.id), { state: 'done' });
+      await store.remove(removed.id);
+      assert.deepEqual(await store.parts(removed.id), []);
+      assert.equal(await store.find(removed.id), undefined);
+      await store.remove(done.id);
+    });
+  });
+}

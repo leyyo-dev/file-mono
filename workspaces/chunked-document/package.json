@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-document",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The store of chunked uploads on a document store of @leyyo/document: sessions and chunks as documents of two collections (Couchbase, MongoDB, Firestore, Cosmos DB, DynamoDB, the memory store)",
   "keywords": [
     "leyyo",
@@ -59,10 +59,10 @@
   "peerDependencies": {
     "@leyyo/core": "^2.0.126",
     "@leyyo/document": "^2.0.31",
-    "@leyyo/file-chunked": "^0.1.0"
+    "@leyyo/file-chunked": "^0.2.0"
   },
   "devDependencies": {
-    "@leyyo/bucket": "^2.0.21",
+    "@leyyo/bucket": "^2.0.37",
     "@leyyo/common-http": "^2.0.57",
     "@leyyo/core": "^2.0.126",
     "@leyyo/document": "^2.0.31",

@@ -83,11 +83,14 @@ const postgres: Dialect = {
       'route TEXT NOT NULL, owner TEXT, caller_key TEXT NOT NULL, length_bytes BIGINT NOT NULL, ' +
       'offset_bytes BIGINT NOT NULL, metadata TEXT NOT NULL, raw_metadata TEXT, state TEXT NOT NULL, ' +
       'created_at_ms BIGINT NOT NULL, expires_at_ms BIGINT NOT NULL, claimed_until_ms BIGINT, ' +
-      'last_start_bytes BIGINT, last_digest TEXT, answer TEXT)',
+      'last_start_bytes BIGINT, last_digest TEXT, answer TEXT, multipart TEXT)',
     'CREATE INDEX IF NOT EXISTS ix_chunked_uploads_expires ON chunked_uploads (expires_at_ms)',
     'CREATE INDEX IF NOT EXISTS ix_chunked_uploads_caller ON chunked_uploads (caller_key, state)',
     'CREATE TABLE IF NOT EXISTS chunked_upload_parts (upload_id TEXT NOT NULL, ' +
       'start_bytes BIGINT NOT NULL, data BYTEA NOT NULL, PRIMARY KEY (upload_id, start_bytes))',
+    'CREATE TABLE IF NOT EXISTS chunked_upload_bucket_parts (upload_id TEXT NOT NULL, ' +
+      'part_number BIGINT NOT NULL, etag TEXT NOT NULL, size_bytes BIGINT NOT NULL, ' +
+      'end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))',
   ],
   /** `ADD COLUMN IF NOT EXISTS`: a column another pod added in the meantime is no failure. */
   addColumn: (table, column) => `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} TEXT`,
@@ -106,11 +109,14 @@ const sqlite: Dialect = {
       'route TEXT NOT NULL, owner TEXT, caller_key TEXT NOT NULL, length_bytes INTEGER NOT NULL, ' +
       'offset_bytes INTEGER NOT NULL, metadata TEXT NOT NULL, raw_metadata TEXT, state TEXT NOT NULL, ' +
       'created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, claimed_until_ms INTEGER, ' +
-      'last_start_bytes INTEGER, last_digest TEXT, answer TEXT)',
+      'last_start_bytes INTEGER, last_digest TEXT, answer TEXT, multipart TEXT)',
     'CREATE INDEX IF NOT EXISTS ix_chunked_uploads_expires ON chunked_uploads (expires_at_ms)',
     'CREATE INDEX IF NOT EXISTS ix_chunked_uploads_caller ON chunked_uploads (caller_key, state)',
     'CREATE TABLE IF NOT EXISTS chunked_upload_parts (upload_id TEXT NOT NULL, ' +
       'start_bytes INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (upload_id, start_bytes))',
+    'CREATE TABLE IF NOT EXISTS chunked_upload_bucket_parts (upload_id TEXT NOT NULL, ' +
+      'part_number INTEGER NOT NULL, etag TEXT NOT NULL, size_bytes INTEGER NOT NULL, ' +
+      'end_bytes INTEGER NOT NULL, PRIMARY KEY (upload_id, part_number))',
   ],
   /**
    * SQLite has no `ADD COLUMN IF NOT EXISTS`: a column another pod added fails as a duplicate,
@@ -128,11 +134,14 @@ const MYSQL_DDL: readonly string[] = [
     'caller_key VARCHAR(255) NOT NULL, length_bytes BIGINT NOT NULL, offset_bytes BIGINT NOT NULL, ' +
     'metadata LONGTEXT NOT NULL, raw_metadata LONGTEXT, state VARCHAR(16) NOT NULL, ' +
     'created_at_ms BIGINT NOT NULL, expires_at_ms BIGINT NOT NULL, claimed_until_ms BIGINT, ' +
-    'last_start_bytes BIGINT, last_digest VARCHAR(128), answer LONGTEXT, ' +
+    'last_start_bytes BIGINT, last_digest VARCHAR(128), answer LONGTEXT, multipart LONGTEXT, ' +
     'INDEX ix_chunked_uploads_expires (expires_at_ms), ' +
     'INDEX ix_chunked_uploads_caller (caller_key, state))',
   'CREATE TABLE IF NOT EXISTS chunked_upload_parts (upload_id VARCHAR(64) NOT NULL, ' +
     'start_bytes BIGINT NOT NULL, data LONGBLOB NOT NULL, PRIMARY KEY (upload_id, start_bytes))',
+  'CREATE TABLE IF NOT EXISTS chunked_upload_bucket_parts (upload_id VARCHAR(64) NOT NULL, ' +
+    'part_number BIGINT NOT NULL, etag VARCHAR(255) NOT NULL, size_bytes BIGINT NOT NULL, ' +
+    'end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))',
 ];
 
 /**
@@ -189,7 +198,7 @@ const mssql: Dialect = {
         'offset_bytes BIGINT NOT NULL, metadata NVARCHAR(MAX) NOT NULL, raw_metadata NVARCHAR(MAX), ' +
         'state NVARCHAR(16) NOT NULL, created_at_ms BIGINT NOT NULL, expires_at_ms BIGINT NOT NULL, ' +
         'claimed_until_ms BIGINT, last_start_bytes BIGINT, last_digest NVARCHAR(128), ' +
-        'answer NVARCHAR(MAX))',
+        'answer NVARCHAR(MAX), multipart NVARCHAR(MAX))',
     ),
     unless(
       indexOf('chunked_uploads', 'ix_chunked_uploads_expires'),
@@ -204,6 +213,12 @@ const mssql: Dialect = {
       'CREATE TABLE chunked_upload_parts (upload_id NVARCHAR(64) NOT NULL, ' +
         'start_bytes BIGINT NOT NULL, data VARBINARY(MAX) NOT NULL, ' +
         'PRIMARY KEY (upload_id, start_bytes))',
+    ),
+    unless(
+      "SELECT 1 FROM sys.tables WHERE name = N'chunked_upload_bucket_parts'",
+      'CREATE TABLE chunked_upload_bucket_parts (upload_id NVARCHAR(64) NOT NULL, ' +
+        'part_number BIGINT NOT NULL, etag NVARCHAR(255) NOT NULL, size_bytes BIGINT NOT NULL, ' +
+        'end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))',
     ),
   ],
   /** Adds the column only when `COL_LENGTH` finds none, so it runs twice without failing. */
@@ -237,7 +252,7 @@ const oracle: Dialect = {
         'offset_bytes NUMBER(19) NOT NULL, metadata CLOB NOT NULL, raw_metadata CLOB, ' +
         'state VARCHAR2(16) NOT NULL, created_at_ms NUMBER(19) NOT NULL, ' +
         'expires_at_ms NUMBER(19) NOT NULL, claimed_until_ms NUMBER(19), ' +
-        'last_start_bytes NUMBER(19), last_digest VARCHAR2(128), answer CLOB)',
+        'last_start_bytes NUMBER(19), last_digest VARCHAR2(128), answer CLOB, multipart CLOB)',
       [-955],
     ),
     oracleOnce(
@@ -252,6 +267,13 @@ const oracle: Dialect = {
       'CREATE TABLE chunked_upload_parts (upload_id VARCHAR2(64) NOT NULL, ' +
         'start_bytes NUMBER(19) NOT NULL, data BLOB NOT NULL, ' +
         'PRIMARY KEY (upload_id, start_bytes))',
+      [-955],
+    ),
+    oracleOnce(
+      'CREATE TABLE chunked_upload_bucket_parts (upload_id VARCHAR2(64) NOT NULL, ' +
+        'part_number NUMBER(19) NOT NULL, etag VARCHAR2(255) NOT NULL, ' +
+        'size_bytes NUMBER(19) NOT NULL, end_bytes NUMBER(19) NOT NULL, ' +
+        'PRIMARY KEY (upload_id, part_number))',
       [-955],
     ),
   ],

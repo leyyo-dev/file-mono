@@ -8,6 +8,7 @@ import {
   type DocumentCollection,
 } from '@leyyo/document';
 import type {
+  ChunkPart,
   ChunkStore,
   ChunkWrite,
   ChunkedUploadAnswer,
@@ -36,6 +37,8 @@ export type DocumentRef = string | Token<DocumentBase> | DocumentBase;
 const UPLOADS = 'chunked_uploads';
 /** The collection of the chunks, one document per chunk. */
 const PARTS = 'chunked_upload_parts';
+/** The collection of the parts kept in the target bucket (native parts), one document per part. */
+const BUCKET_PARTS = 'chunked_upload_bucket_parts';
 
 /** The largest document of a store, by its `tech`, in bytes. */
 const DOCUMENT_LIMITS: Readonly<Record<string, number>> = {
@@ -65,7 +68,8 @@ interface PartLink {
 /**
  * The store of chunked uploads on a document store of `@leyyo/document`: an upload is a document
  * of `chunked_uploads` (keyed by its id), each chunk a document of `chunked_upload_parts` with its
- * bytes as base64. A chunk is written first under a key of its own (the upload id, its start and
+ * bytes as base64, each part kept in the target bucket (native parts) a document of
+ * `chunked_upload_bucket_parts`. A chunk is written first under a key of its own (the upload id, its start and
  * a random nonce, with the nonce of the chunk before it), then the upload moves its offset with
  * its CAS: of two calls at the same offset one wins, and the loser's chunk is removed (or left
  * for `finish` and `remove`, which drop every chunk of the upload). `chunks` follows the nonces
@@ -122,8 +126,10 @@ class DocumentChunkStore implements ChunkStore {
     }
     const uploads = this._uploads();
     const parts = this._parts();
+    const bucketParts = this._bucketParts();
     await uploads.ensureCollection();
     await parts.ensureCollection();
+    await bucketParts.ensureCollection();
     await uploads.ensureIndex({
       name: 'ix_chunked_uploads_caller',
       fields: ['callerKey', 'state'],
@@ -132,6 +138,10 @@ class DocumentChunkStore implements ChunkStore {
     await parts.ensureIndex({
       name: 'ix_chunked_upload_parts_upload',
       fields: ['uploadId', 'startBytes'],
+    });
+    await bucketParts.ensureIndex({
+      name: 'ix_chunked_upload_bucket_parts_upload',
+      fields: ['uploadId', 'partNumber'],
     });
   }
 
@@ -237,15 +247,17 @@ class DocumentChunkStore implements ChunkStore {
       unset: ['claimedUntilMs', ...(answer === undefined ? ['answer'] : [])],
     });
     await this._dropParts(id);
+    await this._dropBucketParts(id);
   }
 
   /**
    * The chunks of the upload's chain, one document at a time: the links (without the bytes) are
-   * read first and followed back from the upload's last nonce.
+   * read first and followed back from the upload's last nonce, down to the chunk `fromBytes`
+   * falls in (the chunks before it may be dropped by `keepPart`), which is cut at it.
    * @yields {Uint8Array} A chunk.
    * @throws {DocumentMissingError} when a chunk of the chain is gone.
    */
-  async *chunks(id: string): AsyncIterable<Uint8Array> {
+  async *chunks(id: string, fromBytes = 0): AsyncIterable<Uint8Array> {
     const found = await this._uploads().get(id);
     const last = uploadDocument.textOf(found?.value['lastNonce']);
     if (last === undefined) {
@@ -261,10 +273,13 @@ class DocumentChunkStore implements ChunkStore {
         throw new DocumentMissingError({ collection: PARTS, key: `${id}.${nonce}` });
       }
       chain.push(link);
-      nonce = link.prevNonce;
+      nonce = link.startBytes <= fromBytes ? undefined : link.prevNonce;
     }
     chain.reverse();
-    let expected = 0;
+    let expected = chain[0]?.startBytes ?? 0;
+    if (expected > fromBytes) {
+      throw new DocumentMissingError({ collection: PARTS, key: `${id}.${String(fromBytes)}` });
+    }
     for (const link of chain) {
       const part = await this._parts().get(link.key);
       const data = part?.value['data'];
@@ -272,12 +287,68 @@ class DocumentChunkStore implements ChunkStore {
         throw new DocumentMissingError({ collection: PARTS, key: link.key });
       }
       expected += link.sizeBytes;
-      yield new Uint8Array(Buffer.from(data, 'base64'));
+      const skip = Math.max(0, fromBytes - link.startBytes);
+      if (skip < link.sizeBytes) {
+        const bytes = new Uint8Array(Buffer.from(data, 'base64'));
+        yield skip > 0 ? bytes.subarray(skip) : bytes;
+      }
     }
+  }
+
+  async keepPart(id: string, part: ChunkPart): Promise<void> {
+    await this._bucketParts().upsert(`${id}.${String(part.partNumber).padStart(5, '0')}`, {
+      uploadId: id,
+      partNumber: part.partNumber,
+      etag: part.etag,
+      sizeBytes: part.sizeBytes,
+      endBytes: part.endBytes,
+    });
+    const chunks = this._parts();
+    for (const link of await this._linksOf(id)) {
+      if (link.startBytes + link.sizeBytes <= part.endBytes) {
+        await this._removeQuietly(chunks, link.key);
+      }
+    }
+  }
+
+  async parts(id: string): Promise<readonly ChunkPart[]> {
+    const found = await this._bucketParts().find({
+      where: [{ path: 'uploadId', op: 'eq', values: [id] }],
+      orderBy: [{ path: 'partNumber', direction: 'asc' }],
+    });
+    const parts: ChunkPart[] = [];
+    for (const { value } of found) {
+      const partNumber = uploadDocument.numberOf(value['partNumber']);
+      const etag = uploadDocument.textOf(value['etag']);
+      const sizeBytes = uploadDocument.numberOf(value['sizeBytes']);
+      const endBytes = uploadDocument.numberOf(value['endBytes']);
+      if (
+        partNumber !== undefined &&
+        etag !== undefined &&
+        sizeBytes !== undefined &&
+        endBytes !== undefined
+      ) {
+        parts.push({ partNumber, etag, sizeBytes, endBytes });
+      }
+    }
+    return parts;
+  }
+
+  async markAssembled(id: string): Promise<void> {
+    const found = await this._uploads().get(id);
+    const multipart = uploadDocument.multipartOf(found?.value['multipart']);
+    if (multipart === undefined) {
+      return;
+    }
+    await this._patchQuietly(id, {
+      set: { multipart: JSON.stringify({ ...multipart, isAssembled: true }) },
+      unset: [],
+    });
   }
 
   async remove(id: string): Promise<void> {
     await this._dropParts(id);
+    await this._dropBucketParts(id);
     const uploads = this._uploads();
     try {
       await uploads.remove(id);
@@ -331,6 +402,18 @@ class DocumentChunkStore implements ChunkStore {
     }
   }
 
+  /** Removes every kept part of an upload. */
+  private async _dropBucketParts(id: string): Promise<void> {
+    const parts = this._bucketParts();
+    const found = await parts.find({
+      where: [{ path: 'uploadId', op: 'eq', values: [id] }],
+      select: ['partNumber'],
+    });
+    for (const { key } of found) {
+      await this._removeQuietly(parts, key);
+    }
+  }
+
   /** Removes a document; one that is gone, or changed since `cas`, is left. */
   private async _removeQuietly(
     collection: DocumentCollection,
@@ -373,6 +456,11 @@ class DocumentChunkStore implements ChunkStore {
   /** The collection of the chunks. */
   private _parts(): DocumentCollection {
     return this._resolve().collection(PARTS);
+  }
+
+  /** The collection of the parts kept in the target bucket. */
+  private _bucketParts(): DocumentCollection {
+    return this._resolve().collection(BUCKET_PARTS);
   }
 
   /**

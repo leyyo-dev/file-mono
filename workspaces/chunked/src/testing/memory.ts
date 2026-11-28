@@ -1,5 +1,11 @@
 import { DeveloperError } from '@leyyo/core';
-import type { ChunkStore, ChunkWrite, ChunkedUploadAnswer, ChunkedUploadRecord } from '../store.ts';
+import type {
+  ChunkPart,
+  ChunkStore,
+  ChunkWrite,
+  ChunkedUploadAnswer,
+  ChunkedUploadRecord,
+} from '../store.ts';
 
 /** The largest chunk of the memory store: 64 MiB. */
 const MAX_CHUNK_BYTES = 67_108_864;
@@ -11,6 +17,8 @@ const MAX_UPLOADS = 10_000;
 interface Entry {
   record: ChunkedUploadRecord;
   readonly chunks: Map<number, Uint8Array>;
+  /** The kept parts of the target bucket, by their numbers. */
+  readonly parts: Map<number, ChunkPart>;
 }
 
 /**
@@ -34,7 +42,7 @@ class MemoryChunkStore implements ChunkStore {
         { fix: 'Use a store of a database (sqlChunkStore) outside tests.' },
       );
     }
-    this._entries.set(record.id, { record: { ...record }, chunks: new Map() });
+    this._entries.set(record.id, { record: { ...record }, chunks: new Map(), parts: new Map() });
     return Promise.resolve();
   }
 
@@ -103,6 +111,7 @@ class MemoryChunkStore implements ChunkStore {
     const entry = this._entries.get(id);
     if (entry !== undefined) {
       entry.chunks.clear();
+      entry.parts.clear();
       entry.record = {
         ...entry.record,
         state: 'done',
@@ -115,10 +124,10 @@ class MemoryChunkStore implements ChunkStore {
   }
 
   /**
-   * The chunks in the order of their starts.
+   * The chunks in the order of their starts, from `fromBytes` on.
    * @yields {Uint8Array} A chunk.
    */
-  async *chunks(id: string): AsyncIterable<Uint8Array> {
+  async *chunks(id: string, fromBytes = 0): AsyncIterable<Uint8Array> {
     const entry = this._entries.get(id);
     if (entry === undefined) {
       return;
@@ -126,11 +135,41 @@ class MemoryChunkStore implements ChunkStore {
     const starts = [...entry.chunks.keys()].sort((a, b) => a - b);
     for (const start of starts) {
       const chunk = entry.chunks.get(start);
-      if (chunk !== undefined) {
+      if (chunk !== undefined && start + chunk.length > fromBytes) {
         await Promise.resolve();
-        yield chunk;
+        yield start < fromBytes ? chunk.subarray(fromBytes - start) : chunk;
       }
     }
+  }
+
+  keepPart(id: string, part: ChunkPart): Promise<void> {
+    const entry = this._entries.get(id);
+    if (entry !== undefined) {
+      entry.parts.set(part.partNumber, { ...part });
+      for (const [start, chunk] of entry.chunks) {
+        if (start + chunk.length <= part.endBytes) {
+          entry.chunks.delete(start);
+        }
+      }
+    }
+    return Promise.resolve();
+  }
+
+  parts(id: string): Promise<readonly ChunkPart[]> {
+    const entry = this._entries.get(id);
+    const parts = entry === undefined ? [] : [...entry.parts.values()];
+    return Promise.resolve(
+      parts.sort((a, b) => a.partNumber - b.partNumber).map((p) => ({ ...p })),
+    );
+  }
+
+  markAssembled(id: string): Promise<void> {
+    const entry = this._entries.get(id);
+    const multipart = entry?.record.multipart;
+    if (entry !== undefined && multipart !== undefined) {
+      entry.record = { ...entry.record, multipart: { ...multipart, isAssembled: true } };
+    }
+    return Promise.resolve();
   }
 
   remove(id: string): Promise<void> {

@@ -10,7 +10,8 @@ import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
-import { chunkedUploadSuite } from '@leyyo/file-testing';
+import { BucketMemory } from '@leyyo/bucket/testing';
+import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import { sqlChunkStore } from '@leyyo/file-chunked-sql';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { DIALECTS, type Dialect } from '../src/dialects.ts';
@@ -46,6 +47,26 @@ chunkedUploadSuite('sql store on sqlite', {
       .attach(),
 });
 
+// SQLite with the finished files in a memory bucket, whose multipart uploads take native parts.
+chunkedUploadSuite('sql store on sqlite, memory bucket', {
+  server,
+  uploader: async (name: string, options: ChunkedUploaderOptions) => {
+    const setup = ChunkedUploader.create(name)
+      .store(sqlChunkStore(await sqlite(), { shouldCreateTables: true }))
+      .options(options);
+    if (name === 'main') {
+      const bucket = BucketMemory.create('chunked-sql-memory').configure({}).attach();
+      await bucket.connect();
+      setup.target(bucket);
+    }
+    return setup.attach();
+  },
+});
+
+chunkStoreSuite('sql store on sqlite', {
+  store: async () => sqlChunkStore(await sqlite(), { shouldCreateTables: true }),
+});
+
 // PostgreSQL of the leyyo catalog (ly-postgres) runs when SQL_POSTGRES_HOST is set (dsr.7.1).
 const PG_HOST = process.env['SQL_POSTGRES_HOST'];
 let pg: SqlBase | undefined;
@@ -64,9 +85,11 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
           })
           .attach();
         await pg.connect();
+        await pg.execute('DROP TABLE IF EXISTS chunked_upload_bucket_parts');
         await pg.execute('DROP TABLE IF EXISTS chunked_upload_parts');
         await pg.execute('DROP TABLE IF EXISTS chunked_uploads');
-        // chunked_uploads as the first version made it: the store adds the answer column.
+        // chunked_uploads as the first version made it: the store adds the answer and multipart
+        // columns.
         await pg.execute(
           'CREATE TABLE chunked_uploads (id TEXT PRIMARY KEY, uploader TEXT NOT NULL, ' +
             'route TEXT NOT NULL, owner TEXT, caller_key TEXT NOT NULL, length_bytes BIGINT NOT NULL, ' +
@@ -81,10 +104,16 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
         .attach();
     },
   });
+  chunkStoreSuite('sql store on postgres', {
+    store: () => {
+      assert.ok(pg !== undefined, 'the upload suite connects first');
+      return Promise.resolve(sqlChunkStore(pg, { shouldCreateTables: true }));
+    },
+  });
 }
 
 /** The tables of a store, dropped so each run starts from none. */
-const TABLES = ['chunked_upload_parts', 'chunked_uploads'] as const;
+const TABLES = ['chunked_upload_bucket_parts', 'chunked_upload_parts', 'chunked_uploads'] as const;
 
 /**
  * Runs the suite on a server of the leyyo catalog when its host key is set (`dsr.7.1`): one
@@ -119,6 +148,9 @@ function serverSuite(
         .store(sqlChunkStore(await connected(), { shouldCreateTables: true }))
         .options(options)
         .attach(),
+  });
+  chunkStoreSuite(label, {
+    store: async () => sqlChunkStore(await connected(), { shouldCreateTables: true }),
   });
   describe(`${label}: the largest chunk`, () => {
     test('[file-t137] a chunk of maxChunkBytes is appended in one row and read back whole', async () => {

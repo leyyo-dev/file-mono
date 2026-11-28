@@ -7,7 +7,7 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import { BucketFs } from '@leyyo/bucket-fs';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
-import { chunkedUploadSuite } from '@leyyo/file-testing';
+import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
 const roots: string[] = [];
@@ -62,3 +62,5 @@ chunkedUploadSuite('memory store, file-system bucket', {
 
 // The memory store without a target bucket: the default route hands over a temp file.
 chunkedUploadSuite('memory store, no bucket', { server, uploader: uploaderOn() });
+
+chunkStoreSuite('memory store', { store: () => Promise.resolve(memoryChunkStore()) });

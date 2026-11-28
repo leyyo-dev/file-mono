@@ -18,6 +18,7 @@ import {
 } from '@leyyo/server';
 import { answerKeeper } from './answer-keeper.ts';
 import { chunkAssembler, type AssemblyTarget, type Written } from './assembler.ts';
+import { partCutter } from './part-cutter.ts';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedRoute } from './chunked-upload.ts';
 import { chunkedUploaders, type ChunkedUploader } from './chunked-uploader.ts';
@@ -30,7 +31,7 @@ import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.er
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
 import { TusVersionUnsupportedError } from './errors/tus-version-unsupported.error.ts';
 import { UploadOffsetMismatchError } from './errors/upload-offset-mismatch.error.ts';
-import type { ChunkedUploadRecord } from './store.ts';
+import type { ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
 import { uploadEvents } from './upload-events.ts';
 
@@ -137,8 +138,10 @@ class UploadFlow {
     if ((await uploader.store.countActive(callerKey, nowMs)) >= maxActivePerCaller) {
       throw new ChunkedUploadLimitError({ limit: maxActivePerCaller });
     }
+    const id = randomBytes(24).toString('base64url');
+    const multipart = await this._startParts(call, id, metadata.values, lengthBytes);
     const record: ChunkedUploadRecord = {
-      id: randomBytes(24).toString('base64url'),
+      id,
       uploader: uploader.name,
       route: call.routeKey,
       owner: call.owner,
@@ -150,8 +153,14 @@ class UploadFlow {
       state: 'uploading',
       createdAtMs: nowMs,
       expiresAtMs: nowMs + uploader.settings.expiresInMs,
+      ...(multipart === undefined ? {} : { multipart }),
     };
-    await uploader.store.create(record);
+    try {
+      await uploader.store.create(record);
+    } catch (e) {
+      await partCutter.discard(uploader, record);
+      throw e;
+    }
     await uploadEvents.emit(uploader, 'created', uploadEvents.createdOf(record));
     response.setStatus(201);
     // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
@@ -168,6 +177,31 @@ class UploadFlow {
       return result;
     }
     return undefined;
+  }
+
+  /**
+   * Begins the multipart upload of an upload whose chunks go to the target bucket as parts (native
+   * parts): a route of `as: 'bucket'` whose bucket has multipart uploads, for a file larger than
+   * one part. `undefined` otherwise: the chunks are put together at the end.
+   */
+  private async _startParts(
+    call: Call,
+    id: string,
+    metadata: Readonly<Record<string, string>>,
+    lengthBytes: number,
+  ): Promise<ChunkedUploadMultipart | undefined> {
+    if (call.form !== 'bucket') {
+      return undefined;
+    }
+    const bucket = call.uploader.target;
+    const partBytes = partCutter.partBytesOf(bucket, lengthBytes);
+    if (partBytes === undefined) {
+      return undefined;
+    }
+    const key = chunkAssembler.keyOf(call, { id, metadata, owner: call.owner });
+    const contentType = chunkAssembler.contentTypeOf(metadata);
+    const upload = await bucket.startMultipart(key, { contentType });
+    return { key, uploadId: upload.uploadId, partBytes };
   }
 
   /**
@@ -229,6 +263,7 @@ class UploadFlow {
       throw new ChunkedUploadBusyError();
     }
     await call.uploader.store.remove(record.id);
+    await partCutter.discard(call.uploader, record);
     call.response.setStatus(204);
     return undefined;
   }
@@ -285,6 +320,10 @@ class UploadFlow {
       lastStartBytes: offset,
       lastDigest: digest,
     };
+    if (next.multipart !== undefined && next.offsetBytes < next.lengthBytes) {
+      // The completion writes the parts of the last chunk itself.
+      await partCutter.cutQuietly(uploader, next, next.multipart);
+    }
     return next.offsetBytes === next.lengthBytes
       ? this._complete(call, next)
       : this._accepted(call, next);
@@ -367,6 +406,7 @@ class UploadFlow {
     }
     if (record.expiresAtMs <= Date.now()) {
       await uploader.store.remove(id);
+      await partCutter.discard(uploader, record);
       await uploadEvents.emit(uploader, 'expired', { uploader: uploader.name, ids: [id] });
       throw new ChunkedUploadNotFoundError();
     }
@@ -392,7 +432,13 @@ class UploadFlow {
     // Set when the content broke its rules (a property: the catch below reads it).
     const stage: { isRefused: boolean } = { isRefused: false };
     try {
-      written = await chunkAssembler.assemble(call, record, fileProber.headBytes);
+      try {
+        written = await chunkAssembler.assemble(call, record, fileProber.headBytes);
+      } catch (e) {
+        // The parts or the chunks of native parts are gone: a retry cannot complete it either.
+        stage.isRefused = e instanceof ChunkedUploadNotFoundError;
+        throw e;
+      }
       const probe = await fileProber.probe(written.head, written.sizeBytes);
       let checked: unknown;
       try {
@@ -424,7 +470,10 @@ class UploadFlow {
     } catch (e) {
       if (stage.isRefused) {
         // The content broke its rules: a retry gives the same bytes, so the upload is gone.
+        // Read again: the completion may have marked its multipart upload assembled.
+        const now = (await uploader.store.find(record.id)) ?? record;
         await uploader.store.remove(record.id);
+        await partCutter.discard(uploader, now);
       } else {
         await uploader.store.release(record.id);
       }

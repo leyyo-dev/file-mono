@@ -43,6 +43,12 @@ const REQUEST_MS = 10_000;
 /** The size of a chunk in the suite: 64 KiB. */
 const CHUNK = 65_536;
 
+/** The size of a chunk of the native parts tests: 1 MiB. */
+const BIG_CHUNK = 1_048_576;
+
+/** The parts of a bucket with S3's limits: 5 MiB. */
+const PART = 5 * BIG_CHUNK;
+
 /** A PNG of one pixel. */
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
@@ -81,7 +87,7 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     let tempDir = '';
     let main: ChunkedUploader;
     const kept: { file?: ChunkedFile; bytes?: Uint8Array; mode?: number } = {};
-    const state = { failNext: false };
+    const state = { failNext: false, failBig: false };
     /** The gate of `/slow`: the handler tells it entered, then waits until it is opened. */
     const gate: { entered?: () => void; open?: Promise<void> } = {};
 
@@ -218,6 +224,22 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
           return answerOf(file);
         }
 
+        /** Large files in 1 MiB chunks: native parts on a bucket with multipart uploads. */
+        @ChunkedUpload({
+          path: '/big',
+          chunkSizeBytes: BIG_CHUNK,
+          maxSizeBytes: 64 * BIG_CHUNK,
+          owner: ownerOf,
+        })
+        @Output('unknown')
+        big(file: ChunkedFile): Promise<Completed> {
+          if (state.failBig) {
+            state.failBig = false;
+            return Promise.reject(new BaseError('a broken handler'));
+          }
+          return answerOf(file);
+        }
+
         @ChunkedUpload({
           path: '/limited',
           chunkSizeBytes: CHUNK,
@@ -297,16 +319,23 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     const head = (url: string, headers: Readonly<Record<string, string>> = {}): Promise<Response> =>
       fetch(url, { method: 'HEAD', headers: { ...tus, ...headers } });
 
-    /** Sends every chunk of `bytes` from `from`; the answer of the last. */
+    /** Sends every chunk of `bytes` from `from` up to `to`; the answer of the last. */
     const sendAll = async (
       url: string,
       bytes: Uint8Array,
       from = 0,
       headers: Readonly<Record<string, string>> = {},
+      chunk = CHUNK,
+      to = bytes.length,
     ): Promise<Response> => {
       let res: Response | undefined;
-      for (let offset = from; offset < bytes.length; offset += CHUNK) {
-        res = await patch(url, offset, bytes.subarray(offset, offset + CHUNK), headers);
+      for (let offset = from; offset < to; offset += chunk) {
+        res = await patch(
+          url,
+          offset,
+          bytes.subarray(offset, Math.min(offset + chunk, to)),
+          headers,
+        );
         if (res.status >= 300) {
           return res;
         }
@@ -646,5 +675,117 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
       await sendAll(moved.url, bytes);
       assert.equal(sha(readFileSync(join(tempDir, 'kept.bin'))), sha(bytes));
     });
+
+    /** Whether the target bucket takes native parts; the tests below need it. */
+    const hasParts = (): boolean => bucket?.hasMultipart === true;
+
+    /** The id of an upload of its address. */
+    const idOf = (url: string): string => url.split('/').at(-1) ?? '';
+
+    /** Whether a call failed because the multipart upload is gone. */
+    const isGone = async (call: Promise<unknown>): Promise<boolean> => {
+      const error = await testTool.rejectionOf(call);
+      return error instanceof Error && error.name === 'BucketObjectNotFoundError';
+    };
+
+    test('[file-t139] native parts: the chunks go to the bucket as parts of one size while they arrive, the completion writes the rest', async () => {
+      if (!hasParts()) {
+        return;
+      }
+      const bytes = randomBytes(2 * PART + 2 * BIG_CHUNK + 100);
+      const { url } = await create('/big', bytes.length, { filetype: 'application/x-test' });
+      const id = idOf(url);
+      const record = await main.store.find(id);
+      testMatch.like(record?.multipart, { key: id, partBytes: PART });
+      // Six chunks: one part of 5 MiB went to the bucket, the store keeps only what follows it.
+      assert.equal((await sendAll(url, bytes, 0, {}, BIG_CHUNK, 6 * BIG_CHUNK)).status, 204);
+      const parts = await main.store.parts(id);
+      testMatch.like(parts, [{ partNumber: 1, sizeBytes: PART, endBytes: PART }]);
+      let left = 0;
+      for await (const chunk of main.store.chunks(id, PART)) {
+        left += chunk.length;
+      }
+      assert.equal(left, BIG_CHUNK);
+      const last = await sendAll(url, bytes, 6 * BIG_CHUNK, {}, BIG_CHUNK);
+      assert.equal(last.status, 200);
+      testMatch.like(await last.json(), { key: id, sizeBytes: bytes.length, sha256: sha(bytes) });
+      testMatch.like(await bucket?.stat(id), {
+        size: bytes.length,
+        contentType: 'application/x-test',
+      });
+      assert.deepEqual(await main.store.parts(id), []);
+      await bucket?.delete(id);
+    }, 60_000);
+
+    test('[file-t140] native parts: a failed handler keeps the object, and the repeat of the last chunk completes it again', async () => {
+      if (!hasParts()) {
+        return;
+      }
+      const bytes = randomBytes(PART + BIG_CHUNK + 10);
+      const { url } = await create('/big', bytes.length);
+      const id = idOf(url);
+      const lastStart = PART + BIG_CHUNK;
+      assert.equal((await sendAll(url, bytes, 0, {}, BIG_CHUNK, lastStart)).status, 204);
+      state.failBig = true;
+      const failed = await patch(url, lastStart, bytes.subarray(lastStart));
+      assert.equal(failed.status, 500);
+      assert.equal(await bucket?.exists(id), true);
+      testMatch.like((await main.store.find(id))?.multipart, { isAssembled: true });
+      const again = await patch(url, lastStart, bytes.subarray(lastStart));
+      assert.equal(again.status, 200);
+      assert.equal(((await again.json()) as Completed).sha256, sha(bytes));
+      await bucket?.delete(id);
+    }, 60_000);
+
+    test('[file-t141] native parts: a termination gives the multipart upload up; a file of one part is put together at the end', async () => {
+      if (!hasParts()) {
+        return;
+      }
+      const bytes = randomBytes(PART + BIG_CHUNK);
+      const { url } = await create('/big', bytes.length);
+      const multipart = (await main.store.find(idOf(url)))?.multipart;
+      assert.ok(multipart !== undefined);
+      assert.equal((await sendAll(url, bytes, 0, {}, BIG_CHUNK, PART)).status, 204);
+      const deleted = await fetch(url, { method: 'DELETE', headers: tus });
+      assert.equal(deleted.status, 204);
+      const upload = { key: multipart.key, uploadId: multipart.uploadId };
+      assert.ok(await isGone(bucket?.putPart(upload, 1, new Uint8Array(1)) ?? Promise.resolve()));
+      const small = await create('/big', PART);
+      assert.equal((await main.store.find(idOf(small.url)))?.multipart, undefined);
+      const done = await sendAll(small.url, randomBytes(PART), 0, {}, BIG_CHUNK);
+      assert.equal(done.status, 200);
+      await bucket?.delete(idOf(small.url));
+    }, 60_000);
+
+    test('[file-t146] native parts: a multipart upload lost before the completion ends the upload with 404', async () => {
+      if (!hasParts()) {
+        return;
+      }
+      const bytes = randomBytes(PART + BIG_CHUNK);
+      const { url } = await create('/big', bytes.length);
+      const multipart = (await main.store.find(idOf(url)))?.multipart;
+      assert.ok(multipart !== undefined);
+      assert.equal((await sendAll(url, bytes, 0, {}, BIG_CHUNK, PART)).status, 204);
+      // A rule of the storage removed the open upload.
+      await bucket?.abortMultipart({ key: multipart.key, uploadId: multipart.uploadId });
+      const last = await sendAll(url, bytes, PART, {}, BIG_CHUNK);
+      assert.equal(last.status, 404);
+      assert.equal((await head(url)).status, 404);
+    }, 60_000);
+
+    test('[file-t142] native parts: the sweep gives up the multipart upload of an expired upload', async () => {
+      if (!hasParts()) {
+        return;
+      }
+      const bytes = randomBytes(PART + BIG_CHUNK);
+      const { url } = await create('/big', bytes.length);
+      const multipart = (await main.store.find(idOf(url)))?.multipart;
+      assert.ok(multipart !== undefined);
+      assert.equal((await sendAll(url, bytes, 0, {}, BIG_CHUNK, PART)).status, 204);
+      assert.ok((await main.sweep(Date.now() + 365 * 24 * 3_600_000)) >= 1);
+      assert.equal(await main.store.find(idOf(url)), undefined);
+      const upload = { key: multipart.key, uploadId: multipart.uploadId };
+      assert.ok(await isGone(bucket?.putPart(upload, 1, new Uint8Array(1)) ?? Promise.resolve()));
+    }, 60_000);
   });
 }

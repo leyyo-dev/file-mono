@@ -2,4 +2,5 @@
 // package (a dev dependency); the fakes that need no Vitest stay in `@leyyo/file-chunked/testing`.
 import './guard.ts';
 
+export { chunkStoreSuite, type ChunkStoreSuiteSetup } from './store-suite.ts';
 export { chunkedUploadSuite, type ChunkedSuiteSetup } from './suite.ts';

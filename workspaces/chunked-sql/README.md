@@ -104,11 +104,14 @@ CREATE TABLE chunked_uploads (id TEXT PRIMARY KEY, uploader TEXT NOT NULL, route
   owner TEXT, caller_key TEXT NOT NULL, length_bytes BIGINT NOT NULL, offset_bytes BIGINT NOT NULL,
   metadata TEXT NOT NULL, raw_metadata TEXT, state TEXT NOT NULL, created_at_ms BIGINT NOT NULL,
   expires_at_ms BIGINT NOT NULL, claimed_until_ms BIGINT, last_start_bytes BIGINT, last_digest TEXT,
-  answer TEXT);
+  answer TEXT, multipart TEXT);
 CREATE INDEX ix_chunked_uploads_expires ON chunked_uploads (expires_at_ms);
 CREATE INDEX ix_chunked_uploads_caller ON chunked_uploads (caller_key, state);
 CREATE TABLE chunked_upload_parts (upload_id TEXT NOT NULL, start_bytes BIGINT NOT NULL,
   data BYTEA NOT NULL, PRIMARY KEY (upload_id, start_bytes));
+CREATE TABLE chunked_upload_bucket_parts (upload_id TEXT NOT NULL, part_number BIGINT NOT NULL,
+  etag TEXT NOT NULL, size_bytes BIGINT NOT NULL, end_bytes BIGINT NOT NULL,
+  PRIMARY KEY (upload_id, part_number));
 ```
 
 The other databases get the same columns in their own types, and every statement runs again
@@ -124,10 +127,15 @@ without failing, so pods that start together make them once:
 handler's body, at most 64 KiB), so a repeat of the last chunk after a lost answer gets it again;
 it goes with the row when the upload expires (`doneKeepMs`, 1 hour).
 
+`multipart` and `chunked_upload_bucket_parts` serve native parts: when the target bucket has
+multipart uploads, `multipart` holds the key, the upload id and the part size as JSON, and each
+part written to the bucket is a row of `chunked_upload_bucket_parts` while the chunks it covers
+are deleted.
+
 ### Added columns
 
-`answer` came after the first version of the tables. With `shouldCreateTables` the store adds it
-to a table made before; a statement that fails while a column another pod added in the meantime
+`answer` and `multipart` came after the first version of the tables. With `shouldCreateTables` the
+store adds them to a table made before (and makes `chunked_upload_bucket_parts`); a statement that fails while a column another pod added in the meantime
 is there counts as done:
 
 | Database             | Statement                                                                                                   |
@@ -137,6 +145,8 @@ is there counts as done:
 | MySQL, MariaDB, TiDB | `ALTER TABLE chunked_uploads ADD COLUMN answer LONGTEXT`                                                    |
 | SQL Server           | `IF COL_LENGTH(N'chunked_uploads', N'answer') IS NULL ALTER TABLE chunked_uploads ADD answer NVARCHAR(MAX)` |
 | Oracle               | `ALTER TABLE chunked_uploads ADD (answer CLOB)`, ORA-01430 ignored                                          |
+
+`multipart` is added by the same statements with its own name.
 
 Without it a table that lacks the column stops the start like a missing table
 (`leyyo.file.chunked.sql.missing-table`); add it by hand with the statement of the table above.

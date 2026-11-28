@@ -11,6 +11,7 @@ import type { FileProbe } from '@leyyo/file-upload';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
+import { partCutter } from './part-cutter.ts';
 import type { ChunkedUploadRecord } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.ChunkAssembler');
@@ -33,6 +34,11 @@ export interface Written {
   readonly key?: string;
   readonly bytes?: Uint8Array;
   readonly path?: string;
+  /**
+   * The object was put together from native parts: a failed completion keeps it for its repeat,
+   * the removal of the upload deletes it.
+   */
+  readonly isNative?: boolean;
 }
 
 /** What the content rules read: the whole content and a location for ffprobe. */
@@ -53,6 +59,11 @@ class ChunkAssembler {
     record: ChunkedUploadRecord,
     headBytes: number,
   ): Promise<Written> {
+    const multipart = record.multipart;
+    if (multipart !== undefined && target.form === 'bucket') {
+      const object = await partCutter.assemble(target.uploader, record, multipart, headBytes);
+      return { ...object, key: multipart.key, isNative: true };
+    }
     const head = new HeadKeeper(headBytes);
     const chunks = target.uploader.store.chunks(record.id);
     if (target.form === 'buffer') {
@@ -68,6 +79,16 @@ class ChunkAssembler {
       return this._toFile(target, head, chunks);
     }
     return this._toBucket(target, record, head, chunks);
+  }
+
+  /** The key of the object of an upload in the target bucket: the route's `keyOf`, else its id. */
+  keyOf(target: AssemblyTarget, upload: ChunkedUploadInfo): string {
+    return target.keyOf === undefined ? upload.id : target.keyOf(upload);
+  }
+
+  /** The media type of the object of an upload: its declared `filetype`. */
+  contentTypeOf(metadata: Readonly<Record<string, string>>): string {
+    return metadata['filetype'] ?? UNKNOWN_TYPE;
   }
 
   /** The whole content and a location for ffprobe, by the form of the file. */
@@ -136,7 +157,7 @@ class ChunkAssembler {
       if (written.path !== undefined) {
         await rm(written.path, { force: true });
       }
-      if (!isDone && written.key !== undefined) {
+      if (!isDone && written.key !== undefined && written.isNative !== true) {
         await target.uploader.target.delete(written.key);
       }
     } catch (e) {
@@ -225,12 +246,13 @@ class ChunkAssembler {
     chunks: AsyncIterable<Uint8Array>,
   ): Promise<Written> {
     const bucket = target.uploader.target;
-    const key =
-      target.keyOf === undefined
-        ? record.id
-        : target.keyOf({ id: record.id, metadata: record.metadata, owner: record.owner });
+    const key = this.keyOf(target, {
+      id: record.id,
+      metadata: record.metadata,
+      owner: record.owner,
+    });
     const body = new PassThrough();
-    const contentType = record.metadata['filetype'] ?? UNKNOWN_TYPE;
+    const contentType = this.contentTypeOf(record.metadata);
     const putting = bucket.put(key, body, { contentType });
     // A failed put ends the loop below at its next write.
     putting.catch(() => {

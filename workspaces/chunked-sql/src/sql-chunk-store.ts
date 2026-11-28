@@ -1,8 +1,10 @@
 import { container, DeveloperError, Token } from '@leyyo/core';
 import type {
+  ChunkPart,
   ChunkStore,
   ChunkWrite,
   ChunkedUploadAnswer,
+  ChunkedUploadMultipart,
   ChunkedUploadRecord,
   ChunkedUploadState,
 } from '@leyyo/file-chunked';
@@ -13,7 +15,8 @@ import { DIALECTS, type Dialect } from './dialects.ts';
 export interface SqlChunkStoreOptions {
   /**
    * Creates the tables and their indexes whenever the store opens. Without it a missing table
-   * stops the start; the statements are in the README (`chunked_uploads`, `chunked_upload_parts`).
+   * stops the start; the statements are in the README (`chunked_uploads`, `chunked_upload_parts`,
+   * `chunked_upload_bucket_parts`).
    */
   readonly shouldCreateTables?: boolean;
 }
@@ -42,6 +45,7 @@ const COLUMNS = [
   'last_start_bytes',
   'last_digest',
   'answer',
+  'multipart',
 ] as const;
 
 /** A long text column added after the first version of its table. */
@@ -54,7 +58,10 @@ interface AddedColumn {
  * Columns added after the first version of the tables. `shouldCreateTables` adds them to tables
  * made before; without it, a table that lacks one stops the start like a missing table.
  */
-const ADDED_COLUMNS: readonly AddedColumn[] = [{ table: 'chunked_uploads', column: 'answer' }];
+const ADDED_COLUMNS: readonly AddedColumn[] = [
+  { table: 'chunked_uploads', column: 'answer' },
+  { table: 'chunked_uploads', column: 'multipart' },
+];
 
 type Row = Record<(typeof COLUMNS)[number], unknown>;
 
@@ -132,12 +139,17 @@ class SqlChunkStore implements ChunkStore {
         'SELECT upload_id, start_bytes, data FROM chunked_upload_parts WHERE 1 = 0',
         [],
       );
+      await this._run(
+        db,
+        'SELECT upload_id, part_number, etag, size_bytes, end_bytes FROM chunked_upload_bucket_parts WHERE 1 = 0',
+        [],
+      );
     } catch (e) {
       if (e instanceof SqlQueryError) {
         throw DeveloperError.from(e, 'The tables of chunked uploads are missing or lack columns', {
           $code: 'leyyo.file.chunked.sql.missing-table',
           database: db.name,
-          hint: 'The store reads and writes chunked_uploads and chunked_upload_parts; it does not create them unless asked.',
+          hint: 'The store reads and writes chunked_uploads, chunked_upload_parts and chunked_upload_bucket_parts; it does not create them unless asked.',
           fix: "Create them with the statements of the README, or sqlChunkStore('main', { shouldCreateTables: true }).",
         });
       }
@@ -164,6 +176,7 @@ class SqlChunkStore implements ChunkStore {
       record.lastStartBytes ?? null,
       record.lastDigest ?? null,
       record.answer === undefined ? null : JSON.stringify(record.answer),
+      record.multipart === undefined ? null : JSON.stringify(record.multipart),
     ];
     const marks = values.map((_, index) => `{${String(index + 1)}}`).join(', ');
     await this._run(
@@ -252,17 +265,26 @@ class SqlChunkStore implements ChunkStore {
           'answer = {2} WHERE id = {3}',
         [expiresAtMs, answer === undefined ? null : JSON.stringify(answer), id],
       );
-      await this._run(tx, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
+      await this._dropAll(tx, id);
     });
   }
 
   /**
-   * One chunk at a time, by the next start, so a large upload never sits in memory.
+   * One chunk at a time, by the next start, so a large upload never sits in memory; from
+   * `fromBytes` on, the chunk it falls in cut at it.
    * @yields {Uint8Array} A chunk.
    */
-  async *chunks(id: string): AsyncIterable<Uint8Array> {
+  async *chunks(id: string, fromBytes = 0): AsyncIterable<Uint8Array> {
     const { db, d } = this._connect();
     let from = -1;
+    let skip = 0;
+    if (fromBytes > 0) {
+      const first = await this._startAtOrBefore(db, id, fromBytes);
+      if (first !== undefined) {
+        from = first - 1;
+        skip = fromBytes - first;
+      }
+    }
     for (;;) {
       const rows = await this._read(
         db,
@@ -275,16 +297,100 @@ class SqlChunkStore implements ChunkStore {
         return;
       }
       from = numberOf(row.start_bytes);
-      yield d.bytesOf(row.data);
+      const bytes = d.bytesOf(row.data);
+      if (skip >= bytes.length) {
+        skip = 0;
+        continue;
+      }
+      yield skip > 0 ? bytes.subarray(skip) : bytes;
+      skip = 0;
     }
+  }
+
+  async keepPart(id: string, part: ChunkPart): Promise<void> {
+    const { db } = this._connect();
+    await db.transaction(async (tx) => {
+      await this._run(
+        tx,
+        'DELETE FROM chunked_upload_bucket_parts WHERE upload_id = {1} AND part_number = {2}',
+        [id, part.partNumber],
+      );
+      await this._run(
+        tx,
+        'INSERT INTO chunked_upload_bucket_parts (upload_id, part_number, etag, size_bytes, end_bytes) ' +
+          'VALUES ({1}, {2}, {3}, {4}, {5})',
+        [id, part.partNumber, part.etag, part.sizeBytes, part.endBytes],
+      );
+      // A chunk ends where the next starts: the chunks before the one the part ends in go.
+      const last = await this._startAtOrBefore(tx, id, part.endBytes);
+      if (last !== undefined) {
+        await this._run(
+          tx,
+          'DELETE FROM chunked_upload_parts WHERE upload_id = {1} AND start_bytes < {2}',
+          [id, last],
+        );
+      }
+    });
+  }
+
+  async parts(id: string): Promise<readonly ChunkPart[]> {
+    const { db } = this._connect();
+    const rows = await this._read(
+      db,
+      'SELECT part_number, etag, size_bytes, end_bytes FROM chunked_upload_bucket_parts ' +
+        'WHERE upload_id = {1} ORDER BY part_number',
+      [id],
+    );
+    return rows.map((r) => ({
+      partNumber: numberOf(r['part_number']),
+      etag: String(r['etag']),
+      sizeBytes: numberOf(r['size_bytes']),
+      endBytes: numberOf(r['end_bytes']),
+    }));
+  }
+
+  async markAssembled(id: string): Promise<void> {
+    const record = await this.find(id);
+    if (record?.multipart === undefined) {
+      return;
+    }
+    const { db } = this._connect();
+    await this._run(db, 'UPDATE chunked_uploads SET multipart = {1} WHERE id = {2}', [
+      JSON.stringify({ ...record.multipart, isAssembled: true }),
+      id,
+    ]);
   }
 
   async remove(id: string): Promise<void> {
     const { db } = this._connect();
     await db.transaction(async (tx) => {
-      await this._run(tx, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
+      await this._dropAll(tx, id);
       await this._run(tx, 'DELETE FROM chunked_uploads WHERE id = {1}', [id]);
     });
+  }
+
+  /** Deletes the chunks and the kept parts of an upload. */
+  private async _dropAll(executor: SqlExecutor, id: string): Promise<void> {
+    await this._run(executor, 'DELETE FROM chunked_upload_parts WHERE upload_id = {1}', [id]);
+    await this._run(executor, 'DELETE FROM chunked_upload_bucket_parts WHERE upload_id = {1}', [
+      id,
+    ]);
+  }
+
+  /** The start of the chunk a byte falls in: the last start at or before it. */
+  private async _startAtOrBefore(
+    executor: SqlExecutor,
+    id: string,
+    bytes: number,
+  ): Promise<number | undefined> {
+    const { rows } = await this._run(
+      executor,
+      'SELECT MAX(start_bytes) AS s FROM chunked_upload_parts WHERE upload_id = {1} AND start_bytes <= {2}',
+      [id, bytes],
+    );
+    const row = (rows as Rows)[0];
+    const value = row === undefined ? undefined : (row['s'] ?? row['S']);
+    return optionalNumber(value);
   }
 
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
@@ -323,6 +429,28 @@ class SqlChunkStore implements ChunkStore {
       lastStartBytes: optionalNumber(row.last_start_bytes),
       lastDigest: optionalText(row.last_digest),
       answer: this._answerOf(row.answer),
+      multipart: this._multipartOf(row.multipart),
+    };
+  }
+
+  /** The multipart upload of a column, or `undefined` when there is none or it is not one. */
+  private _multipartOf(value: unknown): ChunkedUploadMultipart | undefined {
+    if (typeof value !== 'string') {
+      return undefined;
+    }
+    const parsed = JSON.parse(value) as Partial<Record<keyof ChunkedUploadMultipart, unknown>>;
+    if (
+      typeof parsed.key !== 'string' ||
+      typeof parsed.uploadId !== 'string' ||
+      typeof parsed.partBytes !== 'number'
+    ) {
+      return undefined;
+    }
+    return {
+      key: parsed.key,
+      uploadId: parsed.uploadId,
+      partBytes: parsed.partBytes,
+      ...(parsed.isAssembled === true ? { isAssembled: true } : {}),
     };
   }
 

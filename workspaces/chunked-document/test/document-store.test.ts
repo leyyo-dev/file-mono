@@ -9,7 +9,7 @@ import {
   type ChunkedUploaderOptions,
   type ChunkedUploadRecord,
 } from '@leyyo/file-chunked';
-import { chunkedUploadSuite } from '@leyyo/file-testing';
+import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import { documentChunkStore } from '@leyyo/file-chunked-document';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
@@ -39,6 +39,10 @@ chunkedUploadSuite('document store on memory', {
       .store(documentChunkStore(await memory(), { shouldCreateCollections: true }))
       .options(options)
       .attach(),
+});
+
+chunkStoreSuite('document store on memory', {
+  store: async () => documentChunkStore(await memory(), { shouldCreateCollections: true }),
 });
 
 /** A new upload record of `lengthBytes`, uploading. */

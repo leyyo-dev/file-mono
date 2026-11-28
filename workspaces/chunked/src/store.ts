@@ -43,6 +43,37 @@ export interface ChunkedUploadRecord {
    * `shouldKeepAnswer`).
    */
   readonly answer?: ChunkedUploadAnswer | undefined;
+  /**
+   * The multipart upload of the target bucket the chunks go to as parts (native parts), begun by
+   * the creation; absent when the upload is put together from its chunks at the end.
+   */
+  readonly multipart?: ChunkedUploadMultipart | undefined;
+}
+
+/** The multipart upload of a chunked upload whose chunks go to the target bucket as parts. */
+export interface ChunkedUploadMultipart {
+  /** The key of the object, without the prefix of the bucket connection. */
+  readonly key: string;
+  /** The id the storage gave the multipart upload. */
+  readonly uploadId: string;
+  /** The size of every part but the last, fixed by the creation. */
+  readonly partBytes: number;
+  /**
+   * Set before the completion puts the parts together: the object may exist from then on, so a
+   * repeat of the completion takes it as it is and a removal deletes it.
+   */
+  readonly isAssembled?: boolean | undefined;
+}
+
+/** A part of a multipart upload the store keeps: what `completeMultipart` needs and its end. */
+export interface ChunkPart {
+  /** The number of the part, from 1. */
+  readonly partNumber: number;
+  /** The entity tag the storage gave the part. */
+  readonly etag: string;
+  readonly sizeBytes: number;
+  /** Where the part ends in the file: the chunks before it are no longer needed. */
+  readonly endBytes: number;
 }
 
 /** The answer of a completed upload as its store keeps it. */
@@ -107,13 +138,29 @@ export interface ChunkStore {
    */
   release(id: string): Promise<void>;
   /**
-   * Marks a claimed upload `done` until `expiresAtMs` and drops its chunks; only its record stays,
-   * with the answer of its completion when given, to answer a repeat of its last chunk.
+   * Marks a claimed upload `done` until `expiresAtMs` and drops its chunks and parts; only its
+   * record stays, with the answer of its completion when given, to answer a repeat of its last
+   * chunk.
    */
   finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void>;
-  /** The chunks of an upload in order, one at a time, never all in memory. */
-  chunks(id: string): AsyncIterable<Uint8Array>;
-  /** Removes an upload and its chunks; nothing when it is gone. */
+  /**
+   * The chunks of an upload in order, one at a time, never all in memory; from `fromBytes` on
+   * (0 by default), the first one cut at it.
+   */
+  chunks(id: string, fromBytes?: number): AsyncIterable<Uint8Array>;
+  /**
+   * Keeps a part written to the target bucket and drops the chunks that end at or before its end,
+   * the part first; a part of the same number is replaced. Nothing when the upload is gone.
+   */
+  keepPart(id: string, part: ChunkPart): Promise<void>;
+  /** The kept parts of an upload, by their numbers. */
+  parts(id: string): Promise<readonly ChunkPart[]>;
+  /**
+   * Marks the multipart upload of an upload assembled (`isAssembled`), before the completion puts
+   * its parts together. Nothing when the upload is gone or has none.
+   */
+  markAssembled(id: string): Promise<void>;
+  /** Removes an upload, its chunks and its parts; nothing when it is gone. */
   remove(id: string): Promise<void>;
   /** The ids of at most `limit` uploads that expired before `nowMs`. */
   expired(nowMs: number, limit: number): Promise<readonly string[]>;

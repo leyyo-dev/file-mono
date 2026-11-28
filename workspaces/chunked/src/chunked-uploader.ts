@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
 import type { FileHook, FileHookPool } from '@leyyo/file';
+import { partCutter } from './part-cutter.ts';
 import type { ChunkStore } from './store.ts';
 import {
   uploadEvents,
@@ -261,15 +262,19 @@ export class ChunkedUploader {
   }
 
   /**
-   * Removes the uploads that expired before `nowMs` (now by default), with their chunks; gives how
-   * many. The timer runs it; a test calls it with a time.
+   * Removes the uploads that expired before `nowMs` (now by default), with their chunks and the
+   * multipart uploads of their native parts; gives how many. The timer runs it; a test calls it
+   * with a time.
    */
   async sweep(nowMs: number = Date.now()): Promise<number> {
     const removed: string[] = [];
     for (;;) {
       const ids = await this.store.expired(nowMs, SWEEP_BATCH);
       for (const id of ids) {
+        const record = await this.store.find(id);
         await this.store.remove(id);
+        // The multipart upload of native parts is given up (its object deleted once assembled).
+        await partCutter.discard(this, record);
         removed.push(id);
       }
       if (ids.length < SWEEP_BATCH) {

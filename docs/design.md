@@ -35,9 +35,33 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   ends unless moved). The chunks are deleted from the database after every completion.
 - **Chunk size:** `chunkSizeBytes` bounds a `PATCH` body (413) and must fit the server's
   `bodyLimitBytes` and the store's row limit (`maxChunkBytes`); it is not the storage's part
-  size, since the chunks are put together before the put. Native multipart parts kept across
-  requests (S3 `UploadPart`, GCS resumable sessions, Azure blocks) would skip the database copy;
-  they are a later step behind the same `ChunkStore` seam.
+  size, since the chunks are put together before the put, except with native parts (below).
+- **Native parts (file-1, 2026-11-28):** for `as: 'bucket'` on a target with `hasMultipart`
+  (`@leyyo/bucket` 2.0.37 on) and a file larger than one part, the creation starts the multipart
+  upload (its key, upload id and part size kept with the record, `multipart`); the chunks gather
+  in the store until a part is full and go to `putPart` (the part kept, the chunks it covers
+  dropped: `keepPart`); the completion writes the rest as the last part and calls
+  `completeMultipart`; a termination, the expiry and the sweep call `abortMultipart`. So the store
+  holds at most about one part of an upload, and the object is never written twice.
+  - The part size is one size for every part but the last (R2 needs it): the bucket's
+    `minPartBytes`, 5 MiB at least (Azure and GCS take 1 byte, which would be millions of parts),
+    larger when `maxParts` parts of it would not hold the file, in whole MiB. A file of one part
+    or less, or a size over `maxPartBytes`, takes the old path (the chunks put together at the end).
+  - A part is cut after a chunk is appended; a failed `putPart` there is logged and the chunk
+    accepted: the next chunk or the completion writes the part again (a number written again
+    replaces its part).
+  - The record is marked `isAssembled` before `completeMultipart`: from then on the object may
+    exist. A failed handler keeps the object (its parts are consumed), and the repeat of the last
+    chunk finds the multipart upload gone and takes the object when its size is the upload's; the
+    removal of an upload not `done` deletes the object of an assembled one. A multipart upload lost
+    before the completion (a lifecycle rule of the storage), or chunks of a part that are gone,
+    end the upload with 404.
+  - The head of the probe is read back from the object with a ranged `get` after the completion,
+    instead of being kept from the first part in the store: one request, and no bytes in the store.
+  - New calls of `ChunkStore`: `keepPart`, `parts`, `markAssembled`, and `chunks(id, fromBytes)`;
+    the SQL store adds the `multipart` column (like `answer`) and `chunked_upload_bucket_parts`, the
+    document store the field and the collection of the same name. `finish` and `remove` drop the
+    parts. A store of an older `@leyyo/file-chunked` lacks these calls.
 - **Rules:** `rules.declared` runs at the creation on `{ name, mediaType, sizeBytes }` from
   `Upload-Metadata` (`filename`, `filetype`) and `Upload-Length`; `rules.content` runs at the end
   through `fileProber.check` of `@leyyo/file-probe`. Two classes, as `@leyyo/file-upload` shows
