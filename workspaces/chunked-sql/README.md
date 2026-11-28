@@ -45,7 +45,9 @@
 
 The store of chunked uploads (`@leyyo/file-chunked`) on a SQL connection of `@leyyo/sql`: the
 sessions in `chunked_uploads`, the chunks in `chunked_upload_parts`, one row each. PostgreSQL,
-CockroachDB, YugabyteDB and SQLite.
+CockroachDB, YugabyteDB, SQLite, MySQL and MariaDB (`@leyyo/sql-mysql`), TiDB, SQL Server and
+Oracle (12c or later); any other database stops the start
+(`leyyo.file.chunked.sql.unsupported-database`).
 
 ```ts
 import { SqlPostgres } from '@leyyo/sql-postgres';
@@ -65,16 +67,34 @@ ChunkedUploader.create()
   (`... WHERE offset_bytes = <start> AND state = 'uploading'`), so of two calls at one offset one
   wins and the other writes nothing.
 - The chunks are read back one row at a time, in order, never all at once.
+- Each database gets its own placeholders: `$1` (PostgreSQL), `?1` (SQLite) and `@p0` (SQL
+  Server) are named, `?` (MySQL, TiDB) and `:1` (Oracle) bind by place. Bytes are bound as a
+  `Buffer`, which mssql and oracledb need. The first rows of a query are `LIMIT n`, on SQL Server
+  and Oracle `OFFSET 0 ROWS FETCH NEXT n ROWS ONLY`.
+- On Oracle the texts are `CLOB`s and the chunks `BLOB`s, which oracledb gives as objects read on
+  their connection, so every read runs in a transaction that reads them before it ends; the column
+  names Oracle gives in upper case are read in lower case.
+- A SQL Server container of the docker catalog (my-mssql) has a certificate of its own: its
+  connection needs `.native({ options: { trustServerCertificate: true } })`.
 
 ## Chunk sizes
 
-A chunk is one row: `BYTEA` in PostgreSQL (1 GiB at most), `BLOB` in SQLite (1 GB by default).
-The store takes chunks of at most 64 MiB (`maxChunkBytes`), and routes with a larger
-`chunkSizeBytes` stop the start. 4 to 16 MiB is a good size: few rows, little memory per call.
-CockroachDB advises rows below 64 MiB. MySQL (`LONGBLOB`, within `max_allowed_packet`, 64 MiB by
-default), SQL Server and Oracle are not supported yet.
+A chunk is one row. The store takes chunks up to the largest of its database (`maxChunkBytes`),
+and routes with a larger `chunkSizeBytes` stop the start. 4 to 16 MiB is a good size: few rows,
+little memory per call; below 16 MiB on MySQL and MariaDB, below 6 MiB on TiDB.
+
+| Database                            | Chunk column     | Largest chunk   | Why                                                                                           |
+| ----------------------------------- | ---------------- | --------------- | --------------------------------------------------------------------------------------------- |
+| PostgreSQL, CockroachDB, YugabyteDB | `BYTEA`          | 64 MiB          | a practical ceiling of one row; PostgreSQL takes 1 GiB, CockroachDB advises rows below 64 MiB |
+| SQLite                              | `BLOB`           | 64 MiB          | the same ceiling; SQLite takes 1 GB by default                                                |
+| MySQL, MariaDB                      | `LONGBLOB`       | 16 MiB − 64 KiB | a statement fits in `max_allowed_packet` (64 MiB by default in MySQL 8, 16 MiB in MariaDB)    |
+| TiDB                                | `LONGBLOB`       | 6 MiB − 64 KiB  | a row fits in `txn-entry-size-limit` (6 MiB by default)                                       |
+| SQL Server                          | `VARBINARY(MAX)` | 64 MiB          | the same ceiling; the column takes 2 GB                                                       |
+| Oracle                              | `BLOB`           | 64 MiB          | the same ceiling                                                                              |
 
 ## Tables
+
+`shouldCreateTables` makes these tables on PostgreSQL, CockroachDB, YugabyteDB and SQLite:
 
 ```sql
 CREATE TABLE chunked_uploads (id TEXT PRIMARY KEY, uploader TEXT NOT NULL, route TEXT NOT NULL,
@@ -88,6 +108,15 @@ CREATE TABLE chunked_upload_parts (upload_id TEXT NOT NULL, start_bytes BIGINT N
   data BYTEA NOT NULL, PRIMARY KEY (upload_id, start_bytes));
 ```
 
+The other databases get the same columns in their own types, and every statement runs again
+without failing, so pods that start together make them once:
+
+| Database             | Keys and texts                                   | Long texts      | Runs again because                                             |
+| -------------------- | ------------------------------------------------ | --------------- | -------------------------------------------------------------- |
+| MySQL, MariaDB, TiDB | `VARCHAR` (a `TEXT` column takes no plain index) | `LONGTEXT`      | `CREATE TABLE IF NOT EXISTS`, the indexes inside it            |
+| SQL Server           | `NVARCHAR`                                       | `NVARCHAR(MAX)` | each statement behind `IF NOT EXISTS (SELECT 1 FROM sys.…)`    |
+| Oracle               | `VARCHAR2`, numbers `NUMBER(19)`                 | `CLOB`          | each statement in a block that ignores ORA-00955 and ORA-01408 |
+
 `answer` holds the answer of a finished upload as JSON (its status, `Upload-Offset` and the
 handler's body, at most 64 KiB), so a repeat of the last chunk after a lost answer gets it again;
 it goes with the row when the upload expires (`doneKeepMs`, 1 hour).
@@ -95,17 +124,24 @@ it goes with the row when the upload expires (`doneKeepMs`, 1 hour).
 ### Added columns
 
 `answer` came after the first version of the tables. With `shouldCreateTables` the store adds it
-to a table made before (`ALTER TABLE chunked_uploads ADD COLUMN answer TEXT`; `IF NOT EXISTS` on
-PostgreSQL, and on SQLite a column another pod added in the meantime counts as done). Without it a
-table that lacks the column stops the start like a missing table
-(`leyyo.file.chunked.sql.missing-table`); add it by hand:
+to a table made before; a statement that fails while a column another pod added in the meantime
+is there counts as done:
 
-```sql
-ALTER TABLE chunked_uploads ADD COLUMN answer TEXT;
-```
+| Database             | Statement                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| PostgreSQL           | `ALTER TABLE chunked_uploads ADD COLUMN IF NOT EXISTS answer TEXT`                                          |
+| SQLite               | `ALTER TABLE chunked_uploads ADD COLUMN answer TEXT`                                                        |
+| MySQL, MariaDB, TiDB | `ALTER TABLE chunked_uploads ADD COLUMN answer LONGTEXT`                                                    |
+| SQL Server           | `IF COL_LENGTH(N'chunked_uploads', N'answer') IS NULL ALTER TABLE chunked_uploads ADD answer NVARCHAR(MAX)` |
+| Oracle               | `ALTER TABLE chunked_uploads ADD (answer CLOB)`, ORA-01430 ignored                                          |
+
+Without it a table that lacks the column stops the start like a missing table
+(`leyyo.file.chunked.sql.missing-table`); add it by hand with the statement of the table above.
 
 ## Testing
 
-The shared suite of `@leyyo/file-chunked/testing/suite` runs on SQLite in memory always, and on
-PostgreSQL (my-postgres of the docker catalog) when `SQL_POSTGRES_HOST` is set with the other
-`SQL_POSTGRES_*` keys.
+The shared suite of `@leyyo/file-chunked/testing/suite` runs on SQLite in memory always, and on a
+server of the docker catalog when its host key is set with its other keys: PostgreSQL
+(my-postgres, `SQL_POSTGRES_*`), MySQL (my-mysql, `SQL_MYSQL_*`; my-tidb through the same keys),
+SQL Server (my-mssql, `SQL_MSSQL_*`) and Oracle (my-oracle, `SQL_ORACLE_*`). Each run drops the
+store's tables first and lets the store make them.

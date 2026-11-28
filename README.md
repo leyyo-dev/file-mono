@@ -32,7 +32,8 @@ Workspaces (each versions on its own):
   tus protocol 1.0 on routes of `@leyyo/server`, with a memory store and the shared suite under
   `/testing` (`x-be-component`).
 - `workspaces/chunked-sql`: `@leyyo/file-chunked-sql`, the store of chunked uploads on a SQL
-  connection of `@leyyo/sql` (`x-be-component`).
+  connection of `@leyyo/sql`: PostgreSQL, CockroachDB, YugabyteDB, SQLite, MySQL, MariaDB, TiDB,
+  SQL Server and Oracle (`x-be-component`).
 - `workspaces/download`: `@leyyo/file-download`, `@FileDownload` (a file of the hook or a bucket
   key, streamed with ranges, entity tags and a safe name; several as one zip), `@FileExport` (CSV)
   and the streaming `zipWriter` (`x-be-component`).
