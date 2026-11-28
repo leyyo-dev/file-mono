@@ -146,6 +146,35 @@ application gets ready: a setup never attached, a route naming a missing uploade
 store's or the server's limit, or `as: 'bucket'` without a target stops the start. Expired uploads
 are swept at the start and every `sweepIntervalMs`.
 
+## Events of an upload
+
+`uploader.on(event, listener)` listens to the uploader's uploads in this process and returns the
+function that removes the listener. Every pod sends the events of the calls and the sweeps it ran
+itself; nothing goes over the hub.
+
+| Event       | When                                                        | Data                                                                                                                  |
+| ----------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `created`   | the creation (`POST`) was stored                            | `ChunkedUploadCreated`: `uploader`, `id`, `route`, `owner?`, `lengthBytes`, `metadata`                                |
+| `completed` | the parts were put together, handed over and stored `done`  | `ChunkedUploadCompleted`: also `form`, `name?`, `mediaType`, `sizeBytes`, `key?`, `bucket?`, `pair?`; never the bytes |
+| `expired`   | a sweep removed uploads, or a call found its upload expired | `ChunkedUploadsExpired`: `uploader`, `ids` (all a sweep removed; none sent when it removed none; one for a call)      |
+
+```ts
+const uploader = chunkedUploaders.get('main');
+const stop = uploader.on('completed', async (e) => {
+  await audit.write({ who: e.owner, what: 'upload', key: e.key, sizeBytes: e.sizeBytes });
+});
+uploader.on('expired', (e) => quotas.release(e.uploader, e.ids));
+```
+
+- Listeners run after the state was stored and are awaited, all at once; one that throws is
+  logged and fails neither the upload, the sweep nor the other listeners.
+- A `completed` listener runs before the last `PATCH` answers: keep slow work out of it (hand a
+  transcode or a mail to a queue), or the client waits for it.
+- Counters (label `uploader`, through `metricFactory` of `@leyyo/core`, measured only once the
+  application plugs a metrics package into the core, `@leyyo/app-infra`):
+  `file_chunked_uploads_started_total`, `file_chunked_uploads_completed_total` and
+  `file_chunked_uploads_expired_total` (by the ids removed). They count with or without listeners.
+
 ## The finished file
 
 `ChunkedFile`: `uploadId`, `form`, `name` (declared), `mediaType` (from the magic bytes),

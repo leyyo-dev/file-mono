@@ -9,7 +9,7 @@ import { DirectUpload, type DirectFile, type DirectUploadLink } from '@leyyo/fil
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
-// MinIO of the container catalog (my-minio) runs when BUCKET_MINIO_ENDPOINT is set, with the other
+// MinIO of the leyyo catalog (ly-minio) runs when BUCKET_MINIO_ENDPOINT is set, with the other
 // keys of the driver; the objects go under a prefix of their own.
 const env = testTool.envOf('BUCKET_MINIO');
 
@@ -69,7 +69,7 @@ afterAll(async () => {
   buckets.$testReset();
 });
 
-describe.skipIf(env['endpoint'] === undefined)('on my-minio', () => {
+describe.skipIf(env['endpoint'] === undefined)('on ly-minio', () => {
   test('[file-t102] the client puts the file to the presigned link of MinIO, which binds its type and size; the completion takes it', async () => {
     const res = await fetch(base, {
       method: 'POST',

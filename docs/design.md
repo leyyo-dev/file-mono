@@ -105,9 +105,36 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
 
 - `ChunkStore`: a store of another database implements it and runs `chunkedUploadSuite`.
 - `keyOf`, `owner` and `probe` (a scanner, ffprobe) per route; `.options(...)` per uploader.
-- Hooks of an upload's life (created, completed, expired) are not there yet (`file-*` todo).
+- `uploader.on('created' | 'completed' | 'expired', listener)`: local events of an upload's life
+  (see "Events of an upload's life" below).
 - `.hook(...)`: the finished file goes to the file service through a file hook (see "The file
   hook" below); `ruleId` per route passes a rule of the service on.
+
+### Events of an upload's life (file-1, 2026-11-28)
+
+- **Local, not on the hub:** `uploader.on(event, listener)` keeps the listeners in the process
+  (by uploader, in a `WeakMap`), and returns the remover. Each pod sends the events of the calls
+  and the sweeps it ran itself, so every event is sent once, by the pod that did the work; a
+  listener that must reach other pods publishes what it needs itself. No hub topic and no core
+  hook: the uploads are the package's own state, and a listener needs nothing but its data.
+- **After the state is stored:** `created` after the creation is stored, `completed` after the
+  upload is stored as `done` (before the last `PATCH` answers), `expired` after the removal. A
+  listener never sees an upload the store does not have yet.
+- **Awaited, never failing:** the listeners of an event run together and are awaited; one that
+  throws is logged (`a listener of a chunked upload event failed`) and fails neither the upload
+  nor the sweep, nor the other listeners. A slow `completed` listener delays the answer of the
+  last chunk: slow work (a transcode, a mail) is handed off, not done in the listener.
+- **The data:** `created` `{ uploader, id, route, owner?, lengthBytes, metadata }`; `completed`
+  `{ uploader, id, route, owner?, form, name?, mediaType, sizeBytes, metadata, key?, bucket?,
+pair? }`, where the file went but never its bytes (`bytes`, `path` die with the handler's
+  call); `expired` `{ uploader, ids }`, once per sweep with the ids it removed (none sent when it
+  removed none), or with the one id when a call finds its upload expired.
+- **Counters:** every event moves a counter of `metricFactory` of `@leyyo/core`, label
+  `uploader`, also without listeners: `file_chunked_uploads_started_total`,
+  `file_chunked_uploads_completed_total`, `file_chunked_uploads_expired_total` (by the number of
+  ids). They are created at their first use and measure only once the application plugs a
+  metrics package into the core (`@leyyo/app-infra`); a metrics package that refuses a counter is
+  logged and never fails an upload.
 
 ### Waits are bounded (2026-11-27)
 

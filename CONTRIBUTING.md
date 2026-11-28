@@ -50,9 +50,9 @@ from leyyo/bucket-mono, where they were made.
 - `describe`/`test` are imported from `vitest`; assertions use `node:assert`.
 - Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-chunked/testing/suite`;
   the test file attaches the HTTP server and the uploaders (only the application attaches).
-- Servers of the docker catalog run when their keys are set: `SQL_POSTGRES_*` (my-postgres),
-  `SQL_MYSQL_*` (my-mysql; my-tidb through the same keys), `SQL_MSSQL_*` (my-mssql) and
-  `SQL_ORACLE_*` (my-oracle) for the SQL store, `BUCKET_MINIO_*` (my-minio) for a target bucket.
+- Servers of the leyyo catalog run when their keys are set: `SQL_POSTGRES_*` (ly-postgres),
+  `SQL_MYSQL_*` (ly-mysql; ly-tidb through the same keys), `SQL_MSSQL_*` (ly-mssql) and
+  `SQL_ORACLE_*` (ly-oracle) for the SQL store, `BUCKET_MINIO_*` (ly-minio) for a target bucket.
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
 
 ## Before committing

@@ -8,7 +8,7 @@ import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 import { chunkedUploadSuite } from '@leyyo/file-chunked/testing/suite';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
-// MinIO of the container catalog (my-minio, S3-compatible) runs when BUCKET_MINIO_ENDPOINT is
+// MinIO of the leyyo catalog (ly-minio, S3-compatible) runs when BUCKET_MINIO_ENDPOINT is
 // set, with the other keys of the driver (dsr.7.1); the objects go under a prefix of their own.
 const env = testTool.envOf('BUCKET_MINIO');
 
@@ -19,7 +19,7 @@ afterAll(async () => {
   buckets.$testReset();
 });
 
-describe.skipIf(env['endpoint'] === undefined)('on my-minio', () => {
+describe.skipIf(env['endpoint'] === undefined)('on ly-minio', () => {
   chunkedUploadSuite('memory store, minio bucket', {
     server: () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach(),
     uploader: async (name: string, options: ChunkedUploaderOptions): Promise<ChunkedUploader> => {

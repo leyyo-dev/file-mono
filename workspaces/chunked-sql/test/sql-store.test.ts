@@ -45,7 +45,7 @@ chunkedUploadSuite('sql store on sqlite', {
       .attach(),
 });
 
-// PostgreSQL of the container catalog (my-postgres) runs when SQL_POSTGRES_HOST is set (dsr.7.1).
+// PostgreSQL of the leyyo catalog (ly-postgres) runs when SQL_POSTGRES_HOST is set (dsr.7.1).
 const PG_HOST = process.env['SQL_POSTGRES_HOST'];
 let pg: SqlBase | undefined;
 if (PG_HOST !== undefined && PG_HOST !== '') {
@@ -56,7 +56,7 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
         pg = SqlPostgres.create('chunked-pg')
           .configure({
             host: PG_HOST,
-            port: Number(process.env['SQL_POSTGRES_PORT'] ?? '5432'),
+            port: Number(process.env['SQL_POSTGRES_PORT'] ?? '35432'),
             database: process.env['SQL_POSTGRES_DATABASE'] ?? 'postgres',
             user: process.env['SQL_POSTGRES_USER'] ?? 'postgres',
             password: process.env['SQL_POSTGRES_PASSWORD'] ?? '',
@@ -86,7 +86,7 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
 const TABLES = ['chunked_upload_parts', 'chunked_uploads'] as const;
 
 /**
- * Runs the suite on a server of the container catalog when its host key is set (`dsr.7.1`): one
+ * Runs the suite on a server of the leyyo catalog when its host key is set (`dsr.7.1`): one
  * connection for the whole suite, its tables dropped first and made by the store.
  */
 function serverSuite(
@@ -120,7 +120,7 @@ function serverSuite(
 
 const env = (key: string, fallback: string): string => process.env[key] ?? fallback;
 
-// MySQL of the container catalog (my-mysql) when SQL_MYSQL_HOST is set.
+// MySQL of the leyyo catalog (ly-mysql) when SQL_MYSQL_HOST is set.
 serverSuite(
   'sql store on mysql',
   'SQL_MYSQL_HOST',
@@ -128,7 +128,7 @@ serverSuite(
     SqlMysql.create('chunked-mysql')
       .configure({
         host,
-        port: Number(env('SQL_MYSQL_PORT', '3306')),
+        port: Number(env('SQL_MYSQL_PORT', '33306')),
         database: env('SQL_MYSQL_DATABASE', 'leyyo_test'),
         user: env('SQL_MYSQL_USER', 'root'),
         password: env('SQL_MYSQL_PASSWORD', ''),
@@ -137,7 +137,7 @@ serverSuite(
   (table) => `DROP TABLE IF EXISTS ${table}`,
 );
 
-// SQL Server of the container catalog (my-mssql) when SQL_MSSQL_HOST is set.
+// SQL Server of the leyyo catalog (ly-mssql) when SQL_MSSQL_HOST is set.
 serverSuite(
   'sql store on mssql',
   'SQL_MSSQL_HOST',
@@ -145,7 +145,7 @@ serverSuite(
     SqlMssql.create('chunked-mssql')
       .configure({
         host,
-        port: Number(env('SQL_MSSQL_PORT', '1433')),
+        port: Number(env('SQL_MSSQL_PORT', '31433')),
         database: env('SQL_MSSQL_DATABASE', 'master'),
         user: env('SQL_MSSQL_USER', 'sa'),
         password: env('SQL_MSSQL_PASSWORD', ''),
@@ -156,7 +156,7 @@ serverSuite(
   (table) => `DROP TABLE IF EXISTS ${table}`,
 );
 
-// Oracle of the container catalog (my-oracle) when SQL_ORACLE_HOST is set.
+// Oracle of the leyyo catalog (ly-oracle) when SQL_ORACLE_HOST is set.
 serverSuite(
   'sql store on oracle',
   'SQL_ORACLE_HOST',
@@ -164,7 +164,7 @@ serverSuite(
     SqlOracle.create('chunked-oracle')
       .configure({
         host,
-        port: Number(env('SQL_ORACLE_PORT', '1521')),
+        port: Number(env('SQL_ORACLE_PORT', '31521')),
         database: env('SQL_ORACLE_DATABASE', 'FREEPDB1'),
         user: env('SQL_ORACLE_USER', 'yelmer'),
         password: env('SQL_ORACLE_PASSWORD', ''),
