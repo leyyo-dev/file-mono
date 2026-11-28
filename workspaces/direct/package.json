@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-direct",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Uploads straight to the bucket on routes of @leyyo/server: @DirectUpload hands out a presigned put link and takes the object at the end (rules, probe, the file hook)",
   "keywords": [
     "leyyo",
@@ -8,6 +8,7 @@
     "upload",
     "presigned",
     "direct",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

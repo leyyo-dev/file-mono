@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-xlsx",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "XLSX exports for @FileExport of @leyyo/file-download: a SpreadsheetML workbook written row by row into a streamed zip, without a dependency",
   "keywords": [
     "leyyo",
@@ -8,6 +8,7 @@
     "xlsx",
     "excel",
     "export",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

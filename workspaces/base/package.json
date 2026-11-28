@@ -1,12 +1,13 @@
 {
   "name": "@leyyo/file",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The file hook of the Leyyo platform: the port an outside file service implements and an SDK attaches, which Leyyo calls to save, claim, release and read files",
   "keywords": [
     "leyyo",
     "file",
     "hook",
     "storage",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"

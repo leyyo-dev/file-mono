@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-download",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "File downloads on routes of @leyyo/server: @FileDownload streams a file of the file hook or a bucket (ranges, entity tags, safe names), several as one zip, and @FileExport answers a list as CSV",
   "keywords": [
     "leyyo",
@@ -9,6 +9,7 @@
     "zip",
     "csv",
     "export",
+    "stable",
     "typescript",
     "x-be-component",
     "x-mr-child"
