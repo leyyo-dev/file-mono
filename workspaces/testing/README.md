@@ -37,18 +37,30 @@ Stability: stable — follows semantic versioning from 1.0.
 # @leyyo/file-testing
 
 The shared tests of the stores of chunked uploads, on Vitest: every store built on
-`@leyyo/file-chunked` runs them from its own test file, over real HTTP with the tus protocol, so
-all of them keep the same behaviour.
+`@leyyo/file-chunked` runs them from its own test file, so all of them keep the same behaviour:
+the uploads over real HTTP with the tus protocol, and the calls of the store for native parts on
+the store alone.
 
 ```bash
 npm install --save-dev vitest @leyyo/file-testing
 ```
 
 ```ts
-import { chunkedUploadSuite } from '@leyyo/file-testing';
+import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 
+// The protocol over real HTTP: the test file attaches the server and the uploaders it asks for.
 chunkedUploadSuite('sqlite', {
-  store: async () => sqlChunkStore(db, { shouldCreateTables: true }) /* , ... */,
+  server,
+  uploader: async (name, options) =>
+    ChunkedUploader.create(name)
+      .store(sqlChunkStore(await sqlite(), { shouldCreateTables: true }))
+      .options(options)
+      .attach(),
+});
+
+// The calls of the store for native parts, on the store alone.
+chunkStoreSuite('sqlite', {
+  store: async () => sqlChunkStore(await sqlite(), { shouldCreateTables: true }),
 });
 ```
 
@@ -59,7 +71,15 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/file-chunked/testing
 ## Exports
 
 - `chunkedUploadSuite`: creation, chunks, resuming, wrong offsets, repeats, the limits, the rules, the owner, termination, expiry and the completion handed to the handler; once per store and target.
+  On a target with multipart uploads (`hasMultipart`, such as the memory bucket of
+  `@leyyo/bucket/testing`) it also runs the native parts: parts written while the chunks arrive, a
+  failed handler and the repeat of the last chunk, termination, a lost multipart upload and the
+  sweep; elsewhere those tests pass without running.
+- `chunkStoreSuite`: the calls of a store for native parts (`multipart` of a record,
+  `markAssembled`, `keepPart`, `parts`, `chunks(id, fromBytes)`, the parts dropped by `finish` and
+  `remove`); once per store.
 
 Types:
 
 - `ChunkedSuiteSetup`: what the suite runs on: the test file attaches the HTTP server and the uploaders the suite asks for.
+- `ChunkStoreSuiteSetup`: what the store suite runs on: `store`, a new store with its tables or collections made; the suite opens it.

@@ -267,3 +267,36 @@ a sweep removed. The counters `file_chunked_uploads_started_total`, `..._complet
 - The counters come with the package; a dashboard needs no code of the service.
 
 **file-u132** file-t130, file-t131
+
+## Resumable uploads that never copy the file twice (2026-11-28)
+
+**Situation.** A video platform takes 3 GB recordings by tus, chunk by chunk, each chunk on
+whichever pod the load balancer picks. Keeping every chunk in the database until the last one and
+then writing the whole file to S3 again doubles the bytes moved and keeps gigabytes in the
+database per open upload.
+
+**In NestJS.** `@tus/s3-store` of `@tus/server` writes the chunks to S3's multipart upload, but
+keeps its own state in the bucket (an `.info` object, and an incomplete part it uploads and reads
+back around the chunks), each storage needs another store package with its own behaviour, and the
+rules and the probe of the file run nowhere: the service reads the object back to check it.
+
+**What Leyyo offers.** Native parts of `@leyyo/file-chunked`: on a route with `as: 'bucket'` whose
+target has multipart uploads (S3 and its vendors, Azure, GCS, a folder, SFTP, the memory bucket)
+and a file larger than one part, the creation starts the multipart upload, every full part goes to
+`putPart` as soon as its chunks are in and those chunks are dropped, and the completion writes the
+last part and puts the parts together. The part size is
+`max(minPartBytes, 5 MiB, ceil(length / maxParts))` in whole MiB, one size for every part but the
+last. The probe reads the head of the finished object with one ranged `get`. The SQL store keeps
+the parts in `chunked_upload_bucket_parts`, the document store in a collection of that name.
+
+**What it brings.**
+
+- The store holds about one part per upload, and the bytes go to the storage once.
+- A failed handler keeps the object, and the repeat of the last chunk takes it; a termination, the
+  expiry and the sweep abort the multipart upload and delete an assembled object.
+- A multipart upload the storage lost, or chunks that are gone, end the upload with 404 instead of
+  a broken file.
+- Files of one part or less, and targets without multipart uploads, keep the old path, with no
+  setting.
+
+**file-uNEW1** file-t139, file-t140, file-t141, file-t142, file-t143, file-t144, file-t145, file-t146

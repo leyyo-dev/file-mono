@@ -135,8 +135,8 @@ are deleted.
 ### Added columns
 
 `answer` and `multipart` came after the first version of the tables. With `shouldCreateTables` the
-store adds them to a table made before (and makes `chunked_upload_bucket_parts`); a statement that fails while a column another pod added in the meantime
-is there counts as done:
+store adds them to a table made before (and makes `chunked_upload_bucket_parts`); a statement that
+fails while a column another pod added in the meantime is there counts as done:
 
 | Database             | Statement                                                                                                   |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -146,7 +146,29 @@ is there counts as done:
 | SQL Server           | `IF COL_LENGTH(N'chunked_uploads', N'answer') IS NULL ALTER TABLE chunked_uploads ADD answer NVARCHAR(MAX)` |
 | Oracle               | `ALTER TABLE chunked_uploads ADD (answer CLOB)`, ORA-01430 ignored                                          |
 
-`multipart` is added by the same statements with its own name.
+`multipart` is added by the same statements with its own name
+(`ALTER TABLE chunked_uploads ADD COLUMN IF NOT EXISTS multipart TEXT` on PostgreSQL, and so on).
+
+### Migrating to native parts
+
+`@leyyo/file-chunked` 0.2.0 reads and writes the `multipart` column and the table
+`chunked_upload_bucket_parts`. With `shouldCreateTables` the store makes both when it opens.
+Without it, add them before the new version starts, or the start stops with
+`leyyo.file.chunked.sql.missing-table`: the column with the statement of "Added columns" above,
+and the table with the statement of its database:
+
+| Database                            | Statement                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL, CockroachDB, YugabyteDB | `CREATE TABLE IF NOT EXISTS chunked_upload_bucket_parts (upload_id TEXT NOT NULL, part_number BIGINT NOT NULL, etag TEXT NOT NULL, size_bytes BIGINT NOT NULL, end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))`                                                                                                   |
+| SQLite                              | the same with `INTEGER` for `BIGINT`                                                                                                                                                                                                                                                                                               |
+| MySQL, MariaDB, TiDB                | `CREATE TABLE IF NOT EXISTS chunked_upload_bucket_parts (upload_id VARCHAR(64) NOT NULL, part_number BIGINT NOT NULL, etag VARCHAR(255) NOT NULL, size_bytes BIGINT NOT NULL, end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))`                                                                                    |
+| SQL Server                          | `CREATE TABLE chunked_upload_bucket_parts (upload_id NVARCHAR(64) NOT NULL, part_number BIGINT NOT NULL, etag NVARCHAR(255) NOT NULL, size_bytes BIGINT NOT NULL, end_bytes BIGINT NOT NULL, PRIMARY KEY (upload_id, part_number))`, behind `IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = N'chunked_upload_bucket_parts')` |
+| Oracle                              | `CREATE TABLE chunked_upload_bucket_parts (upload_id VARCHAR2(64) NOT NULL, part_number NUMBER(19) NOT NULL, etag VARCHAR2(255) NOT NULL, size_bytes NUMBER(19) NOT NULL, end_bytes NUMBER(19) NOT NULL, PRIMARY KEY (upload_id, part_number))`, ORA-00955 ignored                                                                 |
+
+The column stays empty and the table holds no rows for uploads without native parts (a route with
+`as: 'buffer'` or `'path'`, a target without multipart uploads, a file of one part or less). A row
+of the table lives only while its upload does: `keepPart` writes it, `finish` and `remove` delete
+it.
 
 Without it a table that lacks the column stops the start like a missing table
 (`leyyo.file.chunked.sql.missing-table`); add it by hand with the statement of the table above.
@@ -159,7 +181,10 @@ server of the leyyo catalog when its host key is set with its other keys: Postgr
 `NEWSQL_TIDB_*`, through `@leyyo/newsql-tidb`, so the store takes TiDB's own dialect), SQL Server
 (ly-mssql, `SQL_MSSQL_*`) and Oracle (ly-oracle, `SQL_ORACLE_*`). Each run drops the store's tables
 first and lets the store make them, and writes one chunk of the database's `maxChunkBytes` and
-reads it back (file-t137). TiDB passed with its 6 MiB − 64 KiB chunk on 2026-11-28; it is slow on
+reads it back (file-t137); the PostgreSQL run starts from `chunked_uploads` as the first version
+made it, so the store adds `answer` and `multipart`. `chunkStoreSuite` checks the calls of native
+parts on every one of them, and the upload suite runs once more on SQLite with the memory bucket as
+the target, whose multipart uploads take native parts. TiDB passed with its 6 MiB − 64 KiB chunk on 2026-11-28; it is slow on
 an arm64 machine (the tables take longer than the 10 seconds of a hook): run it with
 `npx vitest run --hookTimeout=180000 --testTimeout=180000`. MariaDB has no container in the
 catalog yet, so its 16 MiB − 64 KiB chunk has not run.

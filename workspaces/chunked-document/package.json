@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-document",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The store of chunked uploads on a document store of @leyyo/document: sessions and chunks as documents of two collections (Couchbase, MongoDB, Firestore, Cosmos DB, DynamoDB, the memory store)",
   "keywords": [
     "leyyo",

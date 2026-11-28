@@ -125,11 +125,71 @@ Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 | `ruleId`           | none                                | a rule of the file service, passed to `save` of the uploader's file hook                                 |
 | `shouldKeepAnswer` | `true`                              | keep the completion's answer to answer a repeat of the last chunk again (see "What happens when")        |
 
-`chunkSizeBytes` is not the part size of the storage. The chunks are kept in the database of the
-uploader, and at the end they are streamed in order into the bucket's `put`, whose driver uploads
-in parts of its own (S3 and every S3-compatible storage: parts of at least 5 MiB but the last,
-through `Upload` of the AWS SDK). A chunk must fit the body limit of the HTTP server
-(`bodyLimitBytes`, 1 MiB by default) and the row limit of the store; the start checks both.
+`chunkSizeBytes` is not the part size of the storage. Without native parts (below) the chunks are
+kept in the database of the uploader, and at the end they are streamed in order into the bucket's
+`put`, whose driver uploads in parts of its own (S3 and every S3-compatible storage: parts of at
+least 5 MiB but the last, through `Upload` of the AWS SDK). A chunk must fit the body limit of the
+HTTP server (`bodyLimitBytes`, 1 MiB by default) and the row limit of the store; the start checks
+both.
+
+## Native parts
+
+With `as: 'bucket'`, a target bucket that has multipart uploads (`hasMultipart` of
+`@leyyo/bucket` 2.0.37 or later: S3 and its vendors, Azure, GCS, the file system and SFTP drivers,
+the memory bucket) and a file larger than one part, the chunks go to the bucket's multipart upload
+while they arrive, so the file is never copied a second time at the end:
+
+- The creation (`POST`) starts the multipart upload under the key of `keyOf` (the upload's id by
+  default) with the declared `filetype`, and keeps its key, upload id and part size with the
+  upload (`multipart` of the record).
+- The chunks gather in the store until a part is full; every full part goes to `putPart`, is kept
+  in the store (`keepPart`) and the chunks it covers are dropped. The store holds about one part of
+  an upload at a time.
+- The completion writes the rest as the last part, marks the upload assembled and calls
+  `completeMultipart`. The head the probe reads is read back from the finished object with one
+  ranged `get`.
+- The part size is one size for every part but the last (R2 needs it):
+  `max(minPartBytes, 5 MiB, ceil(lengthBytes / maxParts))`, rounded up to whole MiB, with the
+  `partLimits` of the bucket. A 3 GiB file on S3 (5 MiB, 10000 parts) has parts of 5 MiB (615
+  parts, the last 2 MiB); a 100 GiB file has parts of 11 MiB, since 10000 parts of 5 MiB would
+  hold only about 48.8 GiB.
+- A file of one part or less, a part size over `maxPartBytes`, a target without multipart uploads
+  and the forms `buffer` and `path` take the old path: the chunks are put together at the end.
+
+What happens when, with native parts:
+
+- A part that fails to write is logged and the chunk is accepted; the next chunk, or the
+  completion, writes the part again (a part number written again replaces its part).
+- A handler that fails keeps the object (its parts are consumed by the completion); the repeat of
+  the last chunk finds the multipart upload gone and takes the object when its size is the
+  upload's.
+- A termination, the expiry, the sweep and content that breaks the rules abort the multipart
+  upload, and delete the object once it was assembled. A failure there is logged; the storage's
+  own rule removes the parts of an upload left open (an S3 lifecycle rule
+  `AbortIncompleteMultipartUpload`, a GCS lifecycle rule on `.leyyo-parts/`).
+- A multipart upload lost before the completion (removed by a rule of the storage), or chunks of
+  a part that are gone, end the upload with 404 (`ChunkedUploadNotFoundError`), and the upload is
+  removed.
+
+## Writing a store
+
+**Breaking in 0.2.0, for store authors only.** `ChunkStore` has four new calls, and two calls drop
+more. A store written for 0.1 does not compile against 0.2 until it has them; applications that
+use `sqlChunkStore`, `documentChunkStore` or `memoryChunkStore` only update those packages
+(`@leyyo/file-chunked-sql` 0.1.10 and `@leyyo/file-chunked-document` 0.1.1 or later).
+
+| Call                     | What it does                                                                                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keepPart(id, part)`     | keeps a `ChunkPart` (`partNumber`, `etag`, `sizeBytes`, `endBytes`), then drops the chunks that end at or before `endBytes`; a part of the same number is replaced; nothing when the upload is gone |
+| `parts(id)`              | the kept parts of an upload, by their numbers                                                                                                                                                       |
+| `markAssembled(id)`      | sets `isAssembled: true` on the record's `multipart`; nothing when the upload is gone or has none                                                                                                   |
+| `chunks(id, fromBytes?)` | the chunks from `fromBytes` on (0 by default), the first one cut at it                                                                                                                              |
+| `finish`, `remove`       | drop the kept parts of the upload too                                                                                                                                                               |
+
+The record (`ChunkedUploadRecord`) has a new optional field, `multipart`
+(`ChunkedUploadMultipart`: `key`, `uploadId`, `partBytes`, `isAssembled?`), which `create` stores
+and `find` gives back. The shared `chunkStoreSuite` of `@leyyo/file-testing` checks the new calls;
+run it next to `chunkedUploadSuite` (see "Testing").
 
 ## The uploader
 
@@ -219,7 +279,8 @@ ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('mai
 - Two calls with the last chunk at once: one completes, the other gets 423.
 - Content that breaks the rules: the file and the upload are removed, 422.
 - A handler that fails: the file is removed and the upload given back; the client's retry of the
-  last chunk completes it again.
+  last chunk completes it again. With native parts the object stays and the retry takes it (see
+  "Native parts").
 - More than `maxActivePerCaller` uploads of one caller: 429. An anonymous caller counts by the
   address of the connection (`peer` of the core's `CallRequest`), never by `X-Forwarded-For`.
 - Another caller, an expired, terminated or unknown upload, or the address on another route: 404.
@@ -244,4 +305,6 @@ one `PATCH`, which the route refuses (413).
 
 `memoryChunkStore()` (`@leyyo/file-chunked/testing`) keeps the uploads of one process; the shared
 suite `chunkedUploadSuite(label, { server, uploader })` (`@leyyo/file-testing`) runs
-the protocol over real HTTP against any store and target.
+the protocol over real HTTP against any store and target; on a target with multipart uploads (the
+memory bucket of `@leyyo/bucket/testing`) it runs the native parts too. `chunkStoreSuite(label, {
+store })` checks the calls of a store for native parts.

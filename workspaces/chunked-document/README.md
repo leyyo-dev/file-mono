@@ -65,11 +65,30 @@ ChunkedUploader.create()
   `leyyo.file.chunked.document.wrong-kind`.
 - `shouldCreateCollections` makes the collections and their indexes when the store opens
   (`ensureCollection`, `ensureIndex`): `ix_chunked_uploads_caller` (`callerKey`, `state`),
-  `ix_chunked_uploads_expires` (`expiresAtMs`) and `ix_chunked_upload_parts_upload`
-  (`uploadId`, `startBytes`). Without it they must exist, or the store makes them on the first
-  write (MongoDB, the memory store).
-- The upload's metadata and its kept answer are JSON text, so a metadata name the client chose
-  (`$`, `.`) never becomes a field name of the store.
+  `ix_chunked_uploads_expires` (`expiresAtMs`), `ix_chunked_upload_parts_upload`
+  (`uploadId`, `startBytes`) and `ix_chunked_upload_bucket_parts_upload` (`uploadId`,
+  `partNumber`). Without it they must exist, or the store makes them on the first write (MongoDB,
+  the memory store).
+- The upload's metadata, its kept answer and its multipart upload are JSON text, so a metadata
+  name the client chose (`$`, `.`) never becomes a field name of the store.
+
+## Native parts
+
+When the chunks of an upload go to the target bucket as parts (native parts of
+`@leyyo/file-chunked` 0.2.0), the upload document has the field `multipart` (JSON text: the key,
+the upload id, the part size and `isAssembled` once the completion began), and each part written
+to the bucket is a document of `chunked_upload_bucket_parts`, keyed by the upload id and the part
+number padded to 5 digits (`<id>.00001`), with `uploadId`, `partNumber`, `etag`, `sizeBytes` and
+`endBytes`. `keepPart` writes the part, then removes the chunk documents that end at or before its
+end; a part of the same number is replaced. `chunks(id, fromBytes)` follows the chain back only to
+the chunk `fromBytes` falls in and cuts it there. `finish` and `remove` drop the part documents
+too.
+
+Migrating from 0.1.0: with `shouldCreateCollections` the store makes the collection and its index
+when it opens. Without it, make `chunked_upload_bucket_parts` and the index
+`ix_chunked_upload_bucket_parts_upload` on (`uploadId`, `partNumber`) before the new version
+starts (MongoDB and the memory store make them on the first write). Upload documents need no
+change: a missing `multipart` is an upload without native parts.
 
 ## How a chunk is appended
 
@@ -109,5 +128,5 @@ fields, in whole KiB; `maxChunkBytes` in the options sets another (a whole numbe
 
 ## Testing
 
-The shared suite of `@leyyo/file-testing` runs on the memory document store always; the store's
-own tests check a race at one offset, the counts, the sweep's list, removal and the chunk sizes.
+The shared suites of `@leyyo/file-testing` (`chunkedUploadSuite` and `chunkStoreSuite`) run on
+the memory document store always; the store's own tests check a race at one offset, the counts, the sweep's list, removal and the chunk sizes.
