@@ -3,12 +3,16 @@ import { strict as assert } from 'node:assert';
 import { DeveloperError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { sqls, type SqlBase } from '@leyyo/sql';
+import { SqlMssql } from '@leyyo/sql-mssql';
+import { SqlMysql } from '@leyyo/sql-mysql';
+import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { chunkedUploadSuite } from '@leyyo/file-chunked/testing/suite';
 import { sqlChunkStore } from '@leyyo/file-chunked-sql';
 import { NodeHttpProvider } from '@leyyo/server-node';
+import { DIALECTS, type Dialect } from '../src/dialects.ts';
 
 afterAll(async () => {
   for (const db of sqls.list()) {
@@ -77,6 +81,161 @@ if (PG_HOST !== undefined && PG_HOST !== '') {
     },
   });
 }
+
+/** The tables of a store, dropped so each run starts from none. */
+const TABLES = ['chunked_upload_parts', 'chunked_uploads'] as const;
+
+/**
+ * Runs the suite on a server of the container catalog when its host key is set (`dsr.7.1`): one
+ * connection for the whole suite, its tables dropped first and made by the store.
+ */
+function serverSuite(
+  label: string,
+  hostKey: string,
+  connect: (host: string) => SqlBase,
+  drop: (table: string) => string,
+): void {
+  const host = process.env[hostKey];
+  if (host === undefined || host === '') {
+    return;
+  }
+  let db: SqlBase | undefined;
+  chunkedUploadSuite(label, {
+    server,
+    uploader: async (name: string, options: ChunkedUploaderOptions) => {
+      if (db === undefined) {
+        db = connect(host);
+        await db.connect();
+        for (const table of TABLES) {
+          await db.execute(drop(table));
+        }
+      }
+      return ChunkedUploader.create(name)
+        .store(sqlChunkStore(db, { shouldCreateTables: true }))
+        .options(options)
+        .attach();
+    },
+  });
+}
+
+const env = (key: string, fallback: string): string => process.env[key] ?? fallback;
+
+// MySQL of the container catalog (my-mysql) when SQL_MYSQL_HOST is set.
+serverSuite(
+  'sql store on mysql',
+  'SQL_MYSQL_HOST',
+  (host) =>
+    SqlMysql.create('chunked-mysql')
+      .configure({
+        host,
+        port: Number(env('SQL_MYSQL_PORT', '3306')),
+        database: env('SQL_MYSQL_DATABASE', 'leyyo_test'),
+        user: env('SQL_MYSQL_USER', 'root'),
+        password: env('SQL_MYSQL_PASSWORD', ''),
+      })
+      .attach(),
+  (table) => `DROP TABLE IF EXISTS ${table}`,
+);
+
+// SQL Server of the container catalog (my-mssql) when SQL_MSSQL_HOST is set.
+serverSuite(
+  'sql store on mssql',
+  'SQL_MSSQL_HOST',
+  (host) =>
+    SqlMssql.create('chunked-mssql')
+      .configure({
+        host,
+        port: Number(env('SQL_MSSQL_PORT', '1433')),
+        database: env('SQL_MSSQL_DATABASE', 'master'),
+        user: env('SQL_MSSQL_USER', 'sa'),
+        password: env('SQL_MSSQL_PASSWORD', ''),
+      })
+      // The container's certificate is its own.
+      .native({ options: { trustServerCertificate: true } })
+      .attach(),
+  (table) => `DROP TABLE IF EXISTS ${table}`,
+);
+
+// Oracle of the container catalog (my-oracle) when SQL_ORACLE_HOST is set.
+serverSuite(
+  'sql store on oracle',
+  'SQL_ORACLE_HOST',
+  (host) =>
+    SqlOracle.create('chunked-oracle')
+      .configure({
+        host,
+        port: Number(env('SQL_ORACLE_PORT', '1521')),
+        database: env('SQL_ORACLE_DATABASE', 'FREEPDB1'),
+        user: env('SQL_ORACLE_USER', 'yelmer'),
+        password: env('SQL_ORACLE_PASSWORD', ''),
+      })
+      .attach(),
+  (table) =>
+    `BEGIN EXECUTE IMMEDIATE 'DROP TABLE ${table} PURGE'; EXCEPTION WHEN OTHERS THEN ` +
+    'IF SQLCODE != -942 THEN RAISE; END IF; END;',
+);
+
+describe('dialects', () => {
+  /** The dialect of a database, which must have one. */
+  const dialectOf = (tech: string): Dialect => {
+    const dialect = DIALECTS[tech];
+    assert.ok(dialect !== undefined, tech);
+    return dialect;
+  };
+
+  test('[file-t127] each database gets its own placeholders: a value written twice is bound twice where they bind by place', () => {
+    const sql = 'UPDATE t SET a = {1}, b = {2} WHERE b = {2} AND c = {3}';
+    const bytes = new Uint8Array([1, 2]);
+    const values = ['x', 7, bytes];
+    const of = (tech: string) => dialectOf(tech).render(sql, values);
+    assert.deepEqual(of('postgres'), {
+      sql: 'UPDATE t SET a = $1, b = $2 WHERE b = $2 AND c = $3',
+      params: values,
+    });
+    assert.deepEqual(of('sqlite').sql, 'UPDATE t SET a = ?1, b = ?2 WHERE b = ?2 AND c = ?3');
+    const mysql = of('mysql');
+    assert.equal(mysql.sql, 'UPDATE t SET a = ?, b = ? WHERE b = ? AND c = ?');
+    assert.deepEqual(mysql.params, ['x', 7, 7, Buffer.from(bytes)]);
+    const oracle = of('oracle');
+    assert.equal(oracle.sql, 'UPDATE t SET a = :1, b = :2 WHERE b = :3 AND c = :4');
+    assert.deepEqual(oracle.params, ['x', 7, 7, Buffer.from(bytes)]);
+    // mssql and oracledb bind bytes only as a Buffer.
+    assert.ok(Buffer.isBuffer((oracle.params as unknown[])[3]));
+    const mssql = of('mssql');
+    assert.equal(mssql.sql, 'UPDATE t SET a = @p0, b = @p1 WHERE b = @p1 AND c = @p2');
+    assert.ok(Buffer.isBuffer((mssql.params as unknown[])[2]));
+    assert.deepEqual(of('tidb'), mysql);
+  });
+
+  test('[file-t128] each database keeps its first rows, its largest chunk and its own way to add a column once', () => {
+    const tail = (tech: string) => dialectOf(tech).limit(10);
+    assert.equal(tail('postgres'), 'LIMIT 10');
+    assert.equal(tail('mysql'), 'LIMIT 10');
+    assert.equal(tail('mssql'), 'OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY');
+    assert.equal(tail('oracle'), 'OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY');
+    // A statement of MySQL must fit in max_allowed_packet (16 MiB in MariaDB); a row of TiDB in
+    // txn-entry-size-limit (6 MiB).
+    assert.ok(dialectOf('mysql').maxChunkBytes < 16_777_216);
+    assert.ok(dialectOf('tidb').maxChunkBytes < 6_291_456);
+    assert.equal(dialectOf('mssql').maxChunkBytes, dialectOf('postgres').maxChunkBytes);
+    assert.match(dialectOf('mssql').addColumn('t', 'c'), /^IF COL_LENGTH\(N't', N'c'\) IS NULL/);
+    assert.match(dialectOf('oracle').addColumn('t', 'c'), /ADD \(c CLOB\).*-1430/);
+    // Only Oracle gives LOBs and upper-case names, read in a transaction.
+    for (const [tech, dialect] of Object.entries(DIALECTS)) {
+      assert.equal(dialect.hasLobs, tech === 'oracle', tech);
+    }
+    // Every table statement of SQL Server and Oracle runs again without failing.
+    for (const statement of dialectOf('mssql').ddl) {
+      assert.match(statement, /^IF NOT EXISTS \(SELECT 1 FROM sys\./);
+    }
+    for (const statement of dialectOf('oracle').ddl) {
+      assert.match(
+        statement,
+        /^BEGIN EXECUTE IMMEDIATE '.*'; EXCEPTION WHEN OTHERS THEN IF SQLCODE NOT IN \(-955/,
+      );
+    }
+  });
+});
 
 describe('sqlChunkStore', () => {
   afterEach(() => {

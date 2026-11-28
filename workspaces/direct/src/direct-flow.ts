@@ -257,7 +257,7 @@ class DirectFlow {
     if (info.size > 0) {
       const end = Math.min(fileProber.headBytes, info.size) - 1;
       for await (const chunk of (await bucket.get(key, { range: { start: 0, end } })).body) {
-        parts.push(chunk as Uint8Array);
+        parts.push(chunk);
       }
     }
     const head = Buffer.concat(parts);
@@ -296,7 +296,7 @@ class DirectFlow {
    */
   private async *_stream(bucket: BucketBase, key: string): AsyncGenerator<Uint8Array> {
     for await (const chunk of (await bucket.get(key)).body) {
-      yield chunk as Uint8Array;
+      yield chunk;
     }
   }
 

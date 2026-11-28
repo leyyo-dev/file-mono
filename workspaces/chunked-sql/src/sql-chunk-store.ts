@@ -44,20 +44,17 @@ const COLUMNS = [
   'answer',
 ] as const;
 
-/** A column added after the first version of its table. */
+/** A long text column added after the first version of its table. */
 interface AddedColumn {
   readonly table: string;
   readonly column: string;
-  readonly type: string;
 }
 
 /**
  * Columns added after the first version of the tables. `shouldCreateTables` adds them to tables
  * made before; without it, a table that lacks one stops the start like a missing table.
  */
-const ADDED_COLUMNS: readonly AddedColumn[] = [
-  { table: 'chunked_uploads', column: 'answer', type: 'TEXT' },
-];
+const ADDED_COLUMNS: readonly AddedColumn[] = [{ table: 'chunked_uploads', column: 'answer' }];
 
 type Row = Record<(typeof COLUMNS)[number], unknown>;
 
@@ -71,6 +68,21 @@ const optionalNumber = (value: unknown): number | undefined =>
 /** An optional text. */
 const optionalText = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
+
+/** A large object of oracledb (`Lob`), read on the connection that fetched it. */
+interface LargeObject {
+  getData(): Promise<unknown>;
+}
+
+/** Whether a value is a large object to read. */
+const isLargeObject = (value: unknown): value is LargeObject =>
+  typeof value === 'object' &&
+  value !== null &&
+  !(value instanceof Uint8Array) &&
+  typeof (value as { getData?: unknown }).getData === 'function';
+
+/** The rows of a statement. */
+type Rows = readonly Record<string, unknown>[];
 
 /**
  * The store of chunked uploads on a SQL connection of `@leyyo/sql`: the sessions in
@@ -163,7 +175,7 @@ class SqlChunkStore implements ChunkStore {
 
   async find(id: string): Promise<ChunkedUploadRecord | undefined> {
     const { db } = this._connect();
-    const { rows } = await this._run(
+    const rows = await this._read(
       db,
       `SELECT ${COLUMNS.join(', ')} FROM chunked_uploads WHERE id = {1}`,
       [id],
@@ -174,7 +186,7 @@ class SqlChunkStore implements ChunkStore {
 
   async countActive(callerKey: string, nowMs: number): Promise<number> {
     const { db } = this._connect();
-    const { rows } = await this._run(
+    const rows = await this._read(
       db,
       "SELECT COUNT(*) AS n FROM chunked_uploads WHERE caller_key = {1} AND state = 'uploading' AND expires_at_ms > {2}",
       [callerKey, nowMs],
@@ -252,10 +264,10 @@ class SqlChunkStore implements ChunkStore {
     const { db, d } = this._connect();
     let from = -1;
     for (;;) {
-      const { rows } = await this._run(
+      const rows = await this._read(
         db,
         'SELECT start_bytes, data FROM chunked_upload_parts WHERE upload_id = {1} AND start_bytes > {2} ' +
-          'ORDER BY start_bytes LIMIT 1',
+          `ORDER BY start_bytes ${d.limit(1)}`,
         [id, from],
       );
       const row = rows[0] as { start_bytes: unknown; data: unknown } | undefined;
@@ -276,11 +288,11 @@ class SqlChunkStore implements ChunkStore {
   }
 
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
-    const { db } = this._connect();
-    const { rows } = await this._run(
+    const { db, d } = this._connect();
+    const rows = await this._read(
       db,
-      'SELECT id FROM chunked_uploads WHERE expires_at_ms <= {1} ORDER BY expires_at_ms LIMIT {2}',
-      [nowMs, limit],
+      `SELECT id FROM chunked_uploads WHERE expires_at_ms <= {1} ORDER BY expires_at_ms ${d.limit(limit)}`,
+      [nowMs],
     );
     return rows.map((r) => String((r as { id: unknown }).id));
   }
@@ -342,16 +354,12 @@ class SqlChunkStore implements ChunkStore {
    * Adds a column to a table made before it, when it lacks it. Pods that start together race for
    * it: a failed statement whose column is there now counts as done; any other failure stays.
    */
-  private async _addColumn(
-    db: SqlBase,
-    d: Dialect,
-    { table, column, type }: AddedColumn,
-  ): Promise<void> {
+  private async _addColumn(db: SqlBase, d: Dialect, { table, column }: AddedColumn): Promise<void> {
     if (await this._hasColumn(db, table, column)) {
       return;
     }
     try {
-      await db.execute(d.addColumn(table, column, type));
+      await db.execute(d.addColumn(table, column));
     } catch (e) {
       if (
         !(e instanceof SqlQueryError || e instanceof SqlDuplicateError) ||
@@ -373,6 +381,29 @@ class SqlChunkStore implements ChunkStore {
       }
       throw e;
     }
+  }
+
+  /**
+   * The rows of a statement written with `{n}` markers. On a database with LOBs (`hasLobs`) the
+   * statement runs in a transaction, so its LOBs are read on their connection before it ends, and
+   * the column names are given in lower case.
+   */
+  private async _read(db: SqlBase, sql: string, values: readonly unknown[]): Promise<Rows> {
+    if (!this._connect().d.hasLobs) {
+      return (await this._run(db, sql, values)).rows as Rows;
+    }
+    return db.transaction(async (tx) => {
+      const { rows } = await this._run(tx, sql, values);
+      const read: Record<string, unknown>[] = [];
+      for (const row of rows as Rows) {
+        const entries: [string, unknown][] = [];
+        for (const [key, value] of Object.entries(row)) {
+          entries.push([key.toLowerCase(), isLargeObject(value) ? await value.getData() : value]);
+        }
+        read.push(Object.fromEntries(entries));
+      }
+      return read;
+    });
   }
 
   /** Runs a statement written with `{n}` markers. */
