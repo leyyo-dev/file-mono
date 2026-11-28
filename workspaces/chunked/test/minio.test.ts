@@ -5,7 +5,7 @@ import { buckets } from '@leyyo/bucket';
 import { BucketMinio } from '@leyyo/bucket-minio';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
-import { chunkedUploadSuite } from '@leyyo/file-chunked/testing/suite';
+import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
 // MinIO of the leyyo catalog (ly-minio, S3-compatible) runs when BUCKET_MINIO_ENDPOINT is

@@ -27,6 +27,7 @@
     "workspaces/upload",
     "workspaces/probe",
     "workspaces/chunked",
+    "workspaces/testing",
     "workspaces/chunked-sql",
     "workspaces/download",
     "workspaces/xlsx",

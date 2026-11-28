@@ -10,13 +10,13 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import type { BucketBase } from '@leyyo/bucket';
 import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 import { Controller, HTTP_REQUEST, httpServer, type HttpServerProvider } from '@leyyo/server';
-import type { ChunkedFile } from '../../chunked-file.ts';
-import { ChunkedUpload } from '../../chunked-upload.ts';
 import {
+  ChunkedUpload,
   chunkedUploaders,
+  type ChunkedFile,
   type ChunkedUploader,
   type ChunkedUploaderOptions,
-} from '../../chunked-uploader.ts';
+} from '@leyyo/file-chunked';
 
 /**
  * What the suite runs on. Only the application attaches (`prv.6.5`), so the test file attaches:

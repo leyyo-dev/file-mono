@@ -242,5 +242,5 @@ one `PATCH`, which the route refuses (413).
 ## Testing
 
 `memoryChunkStore()` (`@leyyo/file-chunked/testing`) keeps the uploads of one process; the shared
-suite `chunkedUploadSuite(label, { server, uploader })` (`@leyyo/file-chunked/testing/suite`) runs
+suite `chunkedUploadSuite(label, { server, uploader })` (`@leyyo/file-testing`) runs
 the protocol over real HTTP against any store and target.

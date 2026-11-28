@@ -48,7 +48,7 @@ from leyyo/bucket-mono, where they were made.
 - The tests of `@leyyo/file-upload` and `@leyyo/file-probe` keep the `bucket-t…` ids they had in
   leyyo/bucket-mono; numbers never change.
 - `describe`/`test` are imported from `vitest`; assertions use `node:assert`.
-- Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-chunked/testing/suite`;
+- Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-testing`;
   the test file attaches the HTTP server and the uploaders (only the application attaches).
 - Servers of the leyyo catalog run when their keys are set: `SQL_POSTGRES_*` (ly-postgres),
   `SQL_MYSQL_*` (ly-mysql; ly-tidb through the same keys), `SQL_MSSQL_*` (ly-mssql) and

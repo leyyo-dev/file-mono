@@ -9,7 +9,7 @@ import { SqlOracle } from '@leyyo/sql-oracle';
 import { SqlPostgres } from '@leyyo/sql-postgres';
 import { SqlSqlite } from '@leyyo/sql-sqlite';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
-import { chunkedUploadSuite } from '@leyyo/file-chunked/testing/suite';
+import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { sqlChunkStore } from '@leyyo/file-chunked-sql';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { DIALECTS, type Dialect } from '../src/dialects.ts';

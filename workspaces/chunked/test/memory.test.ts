@@ -7,7 +7,7 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import { BucketFs } from '@leyyo/bucket-fs';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
-import { chunkedUploadSuite } from '@leyyo/file-chunked/testing/suite';
+import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
 const roots: string[] = [];
