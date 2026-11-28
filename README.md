@@ -29,8 +29,10 @@ Workspaces (each versions on its own):
 - `workspaces/probe`: `@leyyo/file-probe`, what a file is from its content: the media type from
   its magic bytes, an image's size, a video's duration (`x-be-component`).
 - `workspaces/chunked`: `@leyyo/file-chunked`, `@ChunkedUpload`: chunked, resumable uploads by the
-  tus protocol 1.0 on routes of `@leyyo/server`, with a memory store and the shared suite under
-  `/testing` (`x-be-component`).
+  tus protocol 1.0 on routes of `@leyyo/server`, with a memory store under `/testing`
+  (`x-be-component`).
+- `workspaces/testing`: `@leyyo/file-testing`, the shared tests of the stores of chunked uploads
+  on Vitest, a dev dependency of tests only (`x-be-component`).
 - `workspaces/chunked-sql`: `@leyyo/file-chunked-sql`, the store of chunked uploads on a SQL
   connection of `@leyyo/sql`: PostgreSQL, CockroachDB, YugabyteDB, SQLite, MySQL, MariaDB, TiDB,
   SQL Server and Oracle (`x-be-component`).
