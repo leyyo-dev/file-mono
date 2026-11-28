@@ -60,7 +60,43 @@ ChunkedUploader.create()
 - Oracle's `BLOB` and `CLOB` columns are read inside a transaction, so their content is read on
   the connection that fetched them.
 
-**file-u129** file-t127, file-t128
+**file-u129** file-t127, file-t128, file-t137
+
+## Resumable uploads on a document database without transactions (2026-11-28)
+
+**Situation.** A company keeps its data in MongoDB (or Couchbase, Firestore, Cosmos DB, DynamoDB)
+and runs no SQL database. Its resumable uploads need the sessions and the chunks in a database
+every pod shares; two pods may receive the same chunk at once after a retry, and a pod may die
+between two writes.
+
+**In NestJS.** `@tus/server` stores its uploads in a `FileStore` (a folder every pod would have to
+share) or a cloud store (`S3Store`, `GCSStore`, `AzureStore`); a store on a document database is
+written by hand, with its own answer to two writes at one offset, often a multi-document
+transaction that not every database or deployment offers.
+
+**What Leyyo offers.** `documentChunkStore(...)` of `@leyyo/file-chunked-document` keeps an upload
+as a document of `chunked_uploads` and each chunk as a document of `chunked_upload_parts`, its
+bytes as base64, on every driver of `@leyyo/document` and on the memory store. A chunk is written
+first, then the upload moves its offset with the CAS of the read; each chunk carries the nonce of
+the one before it, so of two writes at one offset only the winner is ever read, and a chunk left
+by a pod that died between the two writes is skipped and removed with the upload. The largest
+chunk is what fits the store's largest document as base64 (about 12 MiB on MongoDB, 297 KiB on
+DynamoDB); `shouldCreateCollections` makes the collections and their indexes.
+
+```ts
+DocumentMongodb.create().configure(DOCUMENT_MONGODB_CONFIG).attach();
+ChunkedUploader.create()
+  .store(documentChunkStore('main', { shouldCreateCollections: true }))
+  .attach();
+```
+
+**What it brings.**
+
+- Resumable uploads on the document database the service already has, with no transaction.
+- A race at one offset ends with one chunk read and the other call told that the offset moved.
+- A chunk size the store cannot take, or a wrong store, stops the start.
+
+**file-u138** file-t134, file-t135, file-t136
 
 ## One upload rule, checked before and after the bytes (2026-11-26)
 
