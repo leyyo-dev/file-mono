@@ -11,7 +11,7 @@ import {
   fileHooks,
   FileVersionConflictError,
   type FileContent,
-  type FilePair,
+  type FileLookup,
   type FileSaveInput,
 } from '@leyyo/file';
 import { FileHookMemory } from '@leyyo/file/testing';
@@ -43,10 +43,10 @@ class BareHook extends FileHook {
   static create(name?: string): FileHookSetup<BareHook> {
     return new FileHookSetup(name, (n) => new BareHook(n));
   }
-  pairs(): Promise<FilePair[]> {
+  lookups(): Promise<FileLookup[]> {
     return Promise.resolve([]);
   }
-  save(_content: FileContent, input: FileSaveInput): Promise<FilePair> {
+  save(_content: FileContent, input: FileSaveInput): Promise<FileLookup> {
     return Promise.resolve({ id: 'f1', name: input.name, mimeType: input.mimeType, sizeBytes: 0 });
   }
   claim(): Promise<void> {
@@ -121,12 +121,12 @@ describe('setup and pool', () => {
 describe('memory hook', () => {
   test('[file-t60] a saved file is newly until a record claims it; the same idempotency key gives the same file', async () => {
     const hook = FileHookMemory.create().attach();
-    const pair = await hook.save(streamOf('hello'), {
+    const lookup = await hook.save(streamOf('hello'), {
       name: 'a.txt',
       mimeType: 'text/plain',
       idempotencyKey: 'u1',
     });
-    testMatch.like(pair, { name: 'a.txt', mimeType: 'text/plain', sizeBytes: 5 });
+    testMatch.like(lookup, { name: 'a.txt', mimeType: 'text/plain', sizeBytes: 5 });
     assert.equal(
       (
         await hook.save(streamOf('hello'), {
@@ -135,21 +135,24 @@ describe('memory hook', () => {
           idempotencyKey: 'u1',
         })
       ).id,
-      pair.id,
+      lookup.id,
     );
-    testMatch.like(await hook.info(pair.id), { state: 'newly', version: 1, owners: [] });
-    await hook.claim({ owner, files: [pair.id] });
-    await hook.claim({ owner, files: [pair.id] });
-    testMatch.like(await hook.info(pair.id), { state: 'claimed', owners: [owner] });
-    testMatch.same(await hook.pairs([pair.id, 'missing']), [pair]);
-    assert.equal(await hook.pair('missing'), undefined);
-    assert.equal(await textOf(await hook.content(pair.id, { startBytes: 1, endBytes: 3 })), 'ell');
+    testMatch.like(await hook.info(lookup.id), { state: 'newly', version: 1, owners: [] });
+    await hook.claim({ owner, files: [lookup.id] });
+    await hook.claim({ owner, files: [lookup.id] });
+    testMatch.like(await hook.info(lookup.id), { state: 'claimed', owners: [owner] });
+    testMatch.same(await hook.lookups([lookup.id, 'missing']), [lookup]);
+    assert.equal(await hook.lookup('missing'), undefined);
+    assert.equal(
+      await textOf(await hook.content(lookup.id, { startBytes: 1, endBytes: 3 })),
+      'ell',
+    );
     await assert.rejects(hook.claim({ owner, files: ['missing'] }), FileNotFoundError);
     // A newly file nobody claimed expires; a claimed one stays.
     const lost = await hook.save(streamOf('x'), { name: 'b.txt', mimeType: 'text/plain' });
     assert.equal(hook.expireNewly(), 1);
     assert.equal(await hook.exists(lost.id), false);
-    assert.equal(await hook.exists(pair.id), true);
+    assert.equal(await hook.exists(lookup.id), true);
   });
 
   test('[file-t61] a release lets files go, all of the owner without files; the last owner deletes them; replace checks the version', async () => {

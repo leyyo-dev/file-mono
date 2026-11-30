@@ -7,7 +7,7 @@ const log = logger.named('leyyo.file.chunked.AnswerKeeper');
 
 /**
  * The largest answer body kept with a finished upload to answer a repeat of its last chunk: 64
- * KiB of JSON (UTF-8). A pair or a small record fits many times over; a larger answer is not kept,
+ * KiB of JSON (UTF-8). A lookup or a small record fits many times over; a larger answer is not kept,
  * and a repeat then answers 204 with `Upload-Offset`, as tus has it for a finished upload.
  */
 export const CHUNKED_ANSWER_MAX_BYTES = 65_536;

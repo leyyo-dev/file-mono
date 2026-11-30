@@ -1,5 +1,5 @@
 import { BaseError, logger } from '@leyyo/core';
-import type { FilePair } from '@leyyo/file';
+import type { FileLookup } from '@leyyo/file';
 import type { ChunkedFile } from './chunked-file.ts';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
@@ -26,7 +26,7 @@ export interface ChunkedUploadCreated {
 
 /**
  * An upload whose parts were put together and handed to its handler, stored as `done`: where the
- * file went (the key in the target bucket, the pair of the file hook), never its bytes.
+ * file went (the key in the target bucket, the lookup of the file hook), never its bytes.
  */
 export interface ChunkedUploadCompleted {
   /** The name of the uploader. */
@@ -51,7 +51,7 @@ export interface ChunkedUploadCompleted {
   /** `bucket`: the name of the target bucket. */
   readonly bucket?: string;
   /** The file as the file service saved it, when the uploader has a file hook. */
-  readonly pair?: FilePair;
+  readonly lookup?: FileLookup;
 }
 
 /**
@@ -169,7 +169,7 @@ class UploadEvents {
       metadata: record.metadata,
       ...(file.key === undefined ? {} : { key: file.key }),
       ...(file.bucket === undefined ? {} : { bucket: file.bucket }),
-      ...(file.pair === undefined ? {} : { pair: file.pair }),
+      ...(file.lookup === undefined ? {} : { lookup: file.lookup }),
     };
   }
 

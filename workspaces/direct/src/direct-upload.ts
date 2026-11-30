@@ -10,7 +10,7 @@ import {
 } from '@leyyo/core';
 import { Post } from '@leyyo/common-http';
 import { buckets } from '@leyyo/bucket';
-import { fileHooks, type FilePair } from '@leyyo/file';
+import { fileHooks, type FileLookup } from '@leyyo/file';
 import type { ProbeCheckOptions } from '@leyyo/file-probe';
 import type { FileProbe } from '@leyyo/file-upload';
 import { directFlow } from './direct-flow.ts';
@@ -59,7 +59,7 @@ export interface DirectUploadOptions {
   readonly bucket?: string;
   /**
    * The file hook the finished files are saved through (`fileHooks`): the handler finds the
-   * `FilePair` in `file.pair`. Without one the handler gets the key only.
+   * `FileLookup` in `file.lookup`. Without one the handler gets the key only.
    */
   readonly hook?: string;
   /** The largest file, declared and sent; 1 GiB by default. */
@@ -109,7 +109,7 @@ export interface DirectFile {
   /** The caller who signed the upload, when there was one. */
   readonly owner?: string | undefined;
   /** The file as the service saved it, a `newly` file, when the route has a hook. */
-  readonly pair?: FilePair;
+  readonly lookup?: FileLookup;
 }
 
 /** The options of a route as the flow reads them, with their defaults. */
@@ -230,7 +230,7 @@ const def = defineInterceptor<DirectRoute>({
  * sends the bytes there with its headers, then calls
  * `POST <path>/:uploadId/complete`: the object is checked (its size, the declared rules again, the content
  * rules through the probe), moved under its key, saved through the file hook when the route has
- * one, and the handler gets the `DirectFile`; what it returns is the answer, the pair when it
+ * one, and the handler gets the `DirectFile`; what it returns is the answer, the lookup when it
  * returns nothing. Both routes run the security of the method and its class first.
  *
  * ```ts

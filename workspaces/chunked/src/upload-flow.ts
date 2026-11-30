@@ -8,7 +8,7 @@ import {
   ValidationError,
   type HandlerContext,
 } from '@leyyo/core';
-import type { FilePair } from '@leyyo/file';
+import type { FileLookup } from '@leyyo/file';
 import { fileProber } from '@leyyo/file-probe';
 import {
   HTTP_REQUEST,
@@ -447,16 +447,16 @@ class UploadFlow {
         stage.isRefused = e instanceof ValidationError;
         throw e;
       }
-      const pair = await this._save(call, record, written, probe.mediaType);
+      const lookup = await this._save(call, record, written, probe.mediaType);
       const file = chunkAssembler.fileOf(call, record, written, {
         probe,
         checked,
-        ...(pair === undefined ? {} : { pair }),
+        ...(lookup === undefined ? {} : { lookup }),
       });
       call.ctx.$leyyo.setInput(file);
       const answer = await call.handler();
-      // With a file hook a handler that returns nothing answers the pair of the new file.
-      const result = answer === undefined ? pair : answer;
+      // With a file hook a handler that returns nothing answers the lookup of the new file.
+      const result = answer === undefined ? lookup : answer;
       const status = result === undefined ? 204 : 200;
       const headers = { 'Upload-Offset': String(record.lengthBytes) };
       const kept = answerKeeper.keep(call, { status, headers }, result);
@@ -487,7 +487,7 @@ class UploadFlow {
 
   /**
    * Saves the finished file through the uploader's file hook, when it has one: a `newly` file of
-   * the file service, whose pair is given. The upload's id is the idempotency key, so a repeat of
+   * the file service, whose lookup is given. The upload's id is the idempotency key, so a repeat of
    * the last chunk after a failed handler gets the same file; with a target bucket the service is
    * told where the bytes are (`location`).
    */
@@ -496,7 +496,7 @@ class UploadFlow {
     record: ChunkedUploadRecord,
     written: Written,
     mimeType: string,
-  ): Promise<FilePair | undefined> {
+  ): Promise<FileLookup | undefined> {
     const { uploader, route } = call;
     if (!uploader.hasHook) {
       return undefined;

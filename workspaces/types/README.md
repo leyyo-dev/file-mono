@@ -32,28 +32,28 @@ File types of the Leyyo platform, for Node.js and front ends alike: types only, 
 The file service behind the file hook of `@leyyo/file` keeps the files; these are the shapes an
 entity stores and a read or an upload gives.
 
-| Type                 | What it is                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------- |
-| `FilePortion`        | a file as an entity keeps it: `{ id }` (`Portion` of `@leyyo/entity-types`)                             |
-| `FilePair`           | a file as reads and uploads give it: `id`, `name`, `mimeType`, `sizeBytes`, `url`, `thumbUrl?` (`Pair`) |
-| `FileWrap<E>`        | a file with the values of its use in one record: `{ pair: FilePair, custom?: E }` (`PairWrap`)          |
-| `FilePortionWrap<E>` | the stored form of a wrapped file: `{ pair: FilePortion, custom?: E }`                                  |
+| Type             | What it is                                                                                                       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `FileRef`        | a file as an entity keeps it: `{ id }` (`BaseRef` of `@leyyo/entity-types`)                                      |
+| `FileLookup`     | a file as reads and uploads give it: `id`, `name`, `mimeType`, `sizeBytes`, `url`, `thumbUrl?` (`DisplayLookup`) |
+| `FileWrap<E>`    | a file with the values of its use in one record: `{ lookup: FileLookup, custom?: E }` (`LookupWrap`)             |
+| `FileRefWrap<E>` | the stored form of a wrapped file: `{ lookup: FileRef, custom?: E }`                                             |
 
 ```ts
-import type { FilePair, FilePortion, FileWrap } from '@leyyo/file-types';
+import type { FileLookup, FileRef, FileWrap } from '@leyyo/file-types';
 
-// A field of the file itself extends the pair; a field of its use goes into custom.
-interface ImagePair extends FilePair {
+// A field of the file itself extends the lookup; a field of its use goes into custom.
+interface ImageLookup extends FileLookup {
   width: number;
 }
 interface BikeView {
-  cover?: FilePair; // a read gives the pair; a write sends it back (or { id })
+  cover?: FileLookup; // a read gives the lookup; a write sends it back (or { id })
   manual?: FileWrap<{ caption: string }>;
 }
-const keep: FilePortion = { id: 'f1' };
+const keep: FileRef = { id: 'f1' };
 ```
 
-- `url` of the pair is the link the service made (public, signed or behind its own checks); Leyyo
+- `url` of the lookup is the link the service made (public, signed or behind its own checks); Leyyo
   never makes or keeps one.
-- The FQNs are under `leyyo.file` (`leyyo.file.FilePair`), in `src/assets/leyyo/types.json`
+- The FQNs are under `leyyo.file` (`leyyo.file.FileLookup`), in `src/assets/leyyo/types.json`
   (`leyyo gen -w types`).

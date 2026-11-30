@@ -1,7 +1,7 @@
 {
   "name": "@leyyo/file-types",
-  "version": "0.1.1",
-  "description": "File types of the Leyyo platform, for Node.js and front ends alike: the portion an entity keeps of a file, its pair and its wrap",
+  "version": "0.1.2",
+  "description": "File types of the Leyyo platform, for Node.js and front ends alike: the ref an entity keeps of a file, its lookup and its wrap",
   "keywords": [
     "leyyo",
     "file",
@@ -55,10 +55,10 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/entity-types": "^2.0.21"
+    "@leyyo/entity-types": "^2.0.23"
   },
   "devDependencies": {
-    "@leyyo/entity-types": "^2.0.21"
+    "@leyyo/entity-types": "^2.0.23"
   },
   "leyyo": {
     "fqn": "leyyo.file"

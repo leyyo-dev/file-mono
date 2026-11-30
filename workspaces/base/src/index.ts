@@ -1,7 +1,7 @@
 import './guard.ts';
 import './literals.ts';
 
-export type { FilePair, FilePortion, FilePortionWrap, FileWrap } from '@leyyo/file-types';
+export type { FileLookup, FileRef, FileRefWrap, FileWrap } from '@leyyo/file-types';
 export { FileNotFoundError, FileVersionConflictError } from './errors/index.ts';
 export { FILE_HOOK_DEFAULT_NAME, FileHook, FileHookSetup } from './file-hook.ts';
 export { FILE_HOOKS_KEY, fileHooks, type FileHookPool } from './file-hooks.ts';

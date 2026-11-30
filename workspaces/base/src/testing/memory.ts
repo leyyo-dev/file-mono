@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { DeveloperError } from '@leyyo/core';
-import type { FilePair } from '@leyyo/file-types';
+import type { FileLookup } from '@leyyo/file-types';
 import { FileNotFoundError } from '../errors/file-not-found.error.ts';
 import { FileVersionConflictError } from '../errors/file-version-conflict.error.ts';
 import { FileHook, FileHookSetup } from '../file-hook.ts';
@@ -22,7 +22,7 @@ const MAX_FILES = 10_000;
 
 /** A call the memory hook was asked, in order (`calls`). */
 export interface FileHookCall {
-  readonly op: 'pairs' | 'save' | 'claim' | 'release' | 'delete' | 'info' | 'content' | 'replace';
+  readonly op: 'lookups' | 'save' | 'claim' | 'release' | 'delete' | 'info' | 'content' | 'replace';
   /** The ids of the call; for `save` the id it made. */
   readonly files: readonly string[];
   /** The owner of a `claim` or `release`. */
@@ -33,7 +33,7 @@ export interface FileHookCall {
 
 /** A file of the memory hook. */
 interface Entry {
-  pair: FilePair;
+  lookup: FileLookup;
   bytes: Uint8Array;
   state: FileState;
   readonly createdAt: string;
@@ -56,7 +56,7 @@ interface Entry {
  *
  * ```ts
  * const hook = FileHookMemory.create().attach();
- * const pair = await hook.save(content, { name: 'a.png', mimeType: 'image/png' });
+ * const lookup = await hook.save(content, { name: 'a.png', mimeType: 'image/png' });
  * ```
  */
 export class FileHookMemory extends FileHook {
@@ -82,12 +82,12 @@ export class FileHookMemory extends FileHook {
   /**
    *
    */
-  pairs(ids: readonly string[]): Promise<FilePair[]> {
-    this._calls.push({ op: 'pairs', files: [...ids] });
+  lookups(ids: readonly string[]): Promise<FileLookup[]> {
+    this._calls.push({ op: 'lookups', files: [...ids] });
     return Promise.resolve(
       ids.flatMap((id) => {
         const entry = this._files.get(id);
-        return entry === undefined ? [] : [{ ...entry.pair }];
+        return entry === undefined ? [] : [{ ...entry.lookup }];
       }),
     );
   }
@@ -95,13 +95,13 @@ export class FileHookMemory extends FileHook {
   /**
    *
    */
-  async save(content: FileContent, input: FileSaveInput): Promise<FilePair> {
+  async save(content: FileContent, input: FileSaveInput): Promise<FileLookup> {
     const known =
       input.idempotencyKey === undefined ? undefined : this._byKey.get(input.idempotencyKey);
     const repeated = known === undefined ? undefined : this._files.get(known);
     if (repeated !== undefined) {
-      this._calls.push({ op: 'save', files: [repeated.pair.id], input });
-      return { ...repeated.pair };
+      this._calls.push({ op: 'save', files: [repeated.lookup.id], input });
+      return { ...repeated.lookup };
     }
     if (this._files.size >= MAX_FILES) {
       throw new DeveloperError(
@@ -114,7 +114,7 @@ export class FileHookMemory extends FileHook {
     }
     const bytes = await this._read(content);
     const id = randomUUID();
-    const pair: FilePair = {
+    const lookup: FileLookup = {
       id,
       name: input.name,
       mimeType: input.mimeType,
@@ -122,7 +122,7 @@ export class FileHookMemory extends FileHook {
       url: `memory://${this.name}/${id}`,
     };
     this._files.set(id, {
-      pair,
+      lookup,
       bytes,
       state: 'newly',
       createdAt: new Date().toISOString(),
@@ -133,7 +133,7 @@ export class FileHookMemory extends FileHook {
       this._byKey.set(input.idempotencyKey, id);
     }
     this._calls.push({ op: 'save', files: [id], input });
-    return { ...pair };
+    return { ...lookup };
   }
 
   /**
@@ -198,7 +198,7 @@ export class FileHookMemory extends FileHook {
       entry === undefined
         ? undefined
         : {
-            ...entry.pair,
+            ...entry.lookup,
             state: entry.state,
             createdAt: entry.createdAt,
             version: entry.version,
@@ -230,7 +230,7 @@ export class FileHookMemory extends FileHook {
     id: string,
     content: FileContent,
     input: FileReplaceInput,
-  ): Promise<FilePair> {
+  ): Promise<FileLookup> {
     this._calls.push({ op: 'replace', files: [id] });
     const entry = this._files.get(id);
     if (entry === undefined) {
@@ -241,13 +241,13 @@ export class FileHookMemory extends FileHook {
     }
     entry.bytes = await this._read(content);
     entry.version++;
-    entry.pair = {
-      ...entry.pair,
+    entry.lookup = {
+      ...entry.lookup,
       mimeType: input.mimeType,
       sizeBytes: entry.bytes.length,
       ...(input.name === undefined ? {} : { name: input.name }),
     };
-    return { ...entry.pair };
+    return { ...entry.lookup };
   }
 
   /** Deletes the `newly` files, as a service does with those nobody claimed; gives how many. */

@@ -165,7 +165,7 @@ export class ChunkedUploader {
 
   /**
    * The file hook the finished files are saved through, resolved when the uploader opened: each
-   * becomes a `newly` file of the file service, and its `FilePair` is the answer.
+   * becomes a `newly` file of the file service, and its `FileLookup` is the answer.
    * @throws {DeveloperError} `leyyo.file.chunked.no-hook` without one,
    * `leyyo.file.chunked.not-open` before `open()`.
    */
@@ -176,7 +176,7 @@ export class ChunkedUploader {
         `The chunked uploader "${this.name}" has no file hook`,
         {
           uploader: this.name,
-          hint: 'Without a file hook the upload hands over a key, bytes or a temp file, and no FilePair exists.',
+          hint: 'Without a file hook the upload hands over a key, bytes or a temp file, and no FileLookup exists.',
           fix: `ChunkedUploader.create('${this.name}').store(...).hook('main').attach(), with a hook the SDK of the file service attached.`,
         },
       );
@@ -198,7 +198,7 @@ export class ChunkedUploader {
   /**
    * Listens to an event of the uploader's uploads, in this process only; returns what removes the
    * listener. `created` when an upload session opened, `completed` when its parts were put
-   * together and handed over (the key of the stored object, the pair of the file hook), `expired`
+   * together and handed over (the key of the stored object, the lookup of the file hook), `expired`
    * once per sweep with the ids it removed (not sent when it removed none), and with the one id
    * when a call finds an expired upload and removes it. Listeners run after
    * the state was stored and are awaited; one that throws is logged and never fails the upload or
@@ -448,7 +448,7 @@ export class ChunkedUploaderSetup {
   /**
    * The file hook of `@leyyo/file` the finished files are saved through (its name in `fileHooks`,
    * its token or the object): each becomes a `newly` file of the file service, the handler gets its
-   * `FilePair` (`file.pair`) and the last answer is that pair when the handler returns nothing.
+   * `FileLookup` (`file.lookup`) and the last answer is that lookup when the handler returns nothing.
    * With a target bucket the bytes go there first and the hook is told where (`location`).
    */
   hook(hook: FileHookRef): this {

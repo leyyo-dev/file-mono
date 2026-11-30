@@ -6,7 +6,7 @@ import { testTool } from '@leyyo/core/testing';
 import { Get } from '@leyyo/common-http';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
-import { fileHooks, FileHookSetup, type FileContent, type FilePair } from '@leyyo/file';
+import { fileHooks, FileHookSetup, type FileContent, type FileLookup } from '@leyyo/file';
 import { FileHookMemory } from '@leyyo/file/testing';
 import { FileDownload } from '@leyyo/file-download';
 import { zipReader } from '@leyyo/file-download/testing';
@@ -23,14 +23,17 @@ const TEXT = Buffer.from('0123456789abcdefghij');
 /** What the next call of a route answers. */
 const next: { result?: unknown } = {};
 
-/** A hook whose pairs carry a signed HTTPS link, as a file service gives them. */
+/** A hook whose lookups carry a signed HTTPS link, as a file service gives them. */
 class LinkHook extends FileHookMemory {
   static createLinked(): FileHookSetup<LinkHook> {
     return new FileHookSetup('links', (n) => new LinkHook(n));
   }
 
-  override async pairs(ids: readonly string[]): Promise<FilePair[]> {
-    return (await super.pairs(ids)).map((p) => ({ ...p, url: `https://cdn.example.com/${p.id}` }));
+  override async lookups(ids: readonly string[]): Promise<FileLookup[]> {
+    return (await super.lookups(ids)).map((p) => ({
+      ...p,
+      url: `https://cdn.example.com/${p.id}`,
+    }));
   }
 }
 
@@ -135,14 +138,14 @@ afterEach(async () => {
   SlowHook.isStopped = false;
 });
 
-/** Saves a file in the memory hook; its pair. */
-const save = (bytes: Uint8Array, name: string, mimeType: string, on = hook): Promise<FilePair> =>
+/** Saves a file in the memory hook; its lookup. */
+const save = (bytes: Uint8Array, name: string, mimeType: string, on = hook): Promise<FileLookup> =>
   on.save(Readable.from([bytes]), { name, mimeType });
 
 describe('@FileDownload over HTTP', () => {
   test('[file-t79] streams a file of the hook with its headers: type, inline for a PNG, nosniff, tag, length, ranges', async () => {
-    const pair = await save(PNG, 'dot.png', 'image/png');
-    next.result = { id: pair.id };
+    const lookup = await save(PNG, 'dot.png', 'image/png');
+    next.result = { id: lookup.id };
     const res = await fetch(`${base}/plain`);
     assert.equal(res.status, 200);
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
@@ -156,8 +159,8 @@ describe('@FileDownload over HTTP', () => {
   });
 
   test('[file-t80] answers a range with 206, one outside with 416, a known tag with 304 and a changed one in full', async () => {
-    const pair = await save(TEXT, 'a.txt', 'text/plain');
-    next.result = pair;
+    const lookup = await save(TEXT, 'a.txt', 'text/plain');
+    next.result = lookup;
     const part = await fetch(`${base}/plain`, { headers: { Range: 'bytes=2-5' } });
     assert.equal(part.status, 206);
     assert.equal(await part.text(), '2345');
@@ -185,8 +188,8 @@ describe('@FileDownload over HTTP', () => {
     assert.equal(head.headers.get('content-length'), '20');
   });
 
-  test("[file-t81] names the file: the decorator's, the handler's, the pair's, else the service and the time; text is an attachment", async () => {
-    const pair = await save(TEXT, 'notes.txt', 'text/plain');
+  test("[file-t81] names the file: the decorator's, the handler's, the lookup's, else the service and the time; text is an attachment", async () => {
+    const lookup = await save(TEXT, 'notes.txt', 'text/plain');
     const nameOf = async (path: string, result: unknown): Promise<string | null> => {
       next.result = result;
       const res = await fetch(`${base}${path}`);
@@ -194,14 +197,14 @@ describe('@FileDownload over HTTP', () => {
       return res.headers.get('content-disposition');
     };
     assert.equal(
-      await nameOf('/named', { id: pair.id, no: '42', name: 'other.txt' }),
+      await nameOf('/named', { id: lookup.id, no: '42', name: 'other.txt' }),
       'attachment; filename=invoice-42.txt',
     );
     assert.equal(
-      await nameOf('/named', { id: pair.id, name: 'Rapor ğ.pdf' }),
+      await nameOf('/named', { id: lookup.id, name: 'Rapor ğ.pdf' }),
       'attachment; filename="Rapor ?.txt"; filename*=UTF-8\'\'Rapor%20%C4%9F.txt',
     );
-    assert.equal(await nameOf('/plain', { id: pair.id }), 'attachment; filename=notes.txt');
+    assert.equal(await nameOf('/plain', { id: lookup.id }), 'attachment; filename=notes.txt');
     const nameless = await save(TEXT, '', 'text/plain');
     assert.match(
       (await nameOf('/plain', { id: nameless.id })) ?? '',
@@ -209,13 +212,13 @@ describe('@FileDownload over HTTP', () => {
     );
   });
 
-  test('[file-t82] answers a pair with a signed link by a redirect, or streams it as an attachment with mode stream', async () => {
+  test('[file-t82] answers a lookup with a signed link by a redirect, or streams it as an attachment with mode stream', async () => {
     const links = LinkHook.createLinked().attach();
-    const pair = await save(PNG, 'dot.png', 'image/png', links);
-    next.result = { id: pair.id };
+    const lookup = await save(PNG, 'dot.png', 'image/png', links);
+    next.result = { id: lookup.id };
     const moved = await fetch(`${base}/linked`, { redirect: 'manual' });
     assert.equal(moved.status, 302);
-    assert.equal(moved.headers.get('location'), `https://cdn.example.com/${pair.id}`);
+    assert.equal(moved.headers.get('location'), `https://cdn.example.com/${lookup.id}`);
     assert.equal(await moved.text(), '');
     const streamed = await fetch(`${base}/linked-stream`);
     assert.equal(streamed.status, 200);
@@ -269,8 +272,8 @@ describe('@FileDownload over HTTP', () => {
 
   test('[file-t85] stops reading the file when the client goes away', async () => {
     const slow = SlowHook.createSlow().attach();
-    const pair = await save(TEXT, 'big.bin', 'application/octet-stream', slow);
-    next.result = { id: pair.id };
+    const lookup = await save(TEXT, 'big.bin', 'application/octet-stream', slow);
+    next.result = { id: lookup.id };
     const abort = new AbortController();
     const res = await fetch(`${base}/slow`, { signal: abort.signal });
     const reader = res.body?.getReader();

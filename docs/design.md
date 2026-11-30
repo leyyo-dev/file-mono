@@ -84,8 +84,8 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   record (`ChunkedUploadAnswer`: the status, `Upload-Offset`, the handler's body as JSON text; the
   `answer` column of `@leyyo/file-chunked-sql`), and a repeat of the last chunk after the
   completion answers exactly that, so a tus client that lost the first answer still gets its
-  `FilePair`. Before, it got 204 with `Upload-Offset` and no body.
-  - Size: the body is kept up to `CHUNKED_ANSWER_MAX_BYTES`, 64 KiB of UTF-8 JSON. A pair or a
+  `FileLookup`. Before, it got 204 with `Upload-Offset` and no body.
+  - Size: the body is kept up to `CHUNKED_ANSWER_MAX_BYTES`, 64 KiB of UTF-8 JSON. A lookup or a
     small record fits many times; a larger answer would make every finished row heavy for an hour.
     Above it, or for a body with no JSON form (bytes, a stream), nothing is kept (a warning in the
     log) and the repeat answers 204 with `Upload-Offset`, which is still a correct tus answer.
@@ -153,7 +153,7 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   last chunk: slow work (a transcode, a mail) is handed off, not done in the listener.
 - **The data:** `created` `{ uploader, id, route, owner?, lengthBytes, metadata }`; `completed`
   `{ uploader, id, route, owner?, form, name?, mediaType, sizeBytes, metadata, key?, bucket?,
-pair? }`, where the file went but never its bytes (`bytes`, `path` die with the handler's
+lookup? }`, where the file went but never its bytes (`bytes`, `path` die with the handler's
   call); `expired` `{ uploader, ids }`, once per sweep with the ids it removed (none sent when it
   removed none), or with the one id when a call finds its upload expired.
 - **Counters:** every event moves a counter of `metricFactory` of `@leyyo/core`, label
@@ -218,7 +218,7 @@ Files are records of an outside file service; Leyyo keeps none. `@leyyo/file` de
 
 ### The port
 
-- Required: `pairs(ids)` (many ids in one call; `pair(id)` over it), `save(content, input)` (a
+- Required: `lookups(ids)` (many ids in one call; `lookup(id)` over it), `save(content, input)` (a
   `newly` file; `idempotencyKey` gives the same file again, `location` tells where an upload put
   the bytes), `claim({ owner, files })`, `release({ owner, files? })` (without `files`: every
   file of the owner) and `delete(ids)`. An owner is `{ urn, id }`: the entity's FQN with its
@@ -248,17 +248,17 @@ range?)` for downloads through the service (`hasContent`), `replace(id, content,
 - `ChunkedUploader.create().store(...).target('frames').hook('main')`: with a target the bytes go
   to the bucket first and `save` is told where (`location`); without one the temp file (or the
   buffer) is streamed into `save`. The upload's id is the `idempotencyKey`, so a repeat of the
-  last chunk after a failed handler gets the same file. The handler finds the `FilePair` in
-  `file.pair`; a handler that returns nothing answers it.
-- Without a hook nothing changes: a key, the bytes or a temp file, and no `FilePair`.
+  last chunk after a failed handler gets the same file. The handler finds the `FileLookup` in
+  `file.lookup`; a handler that returns nothing answers it.
+- Without a hook nothing changes: a key, the bytes or a temp file, and no `FileLookup`.
 
 ### Entities (leyyo/entity-mono)
 
-- `@FileRelation({ hook?, isMany?, isWrapped? })` marks a file field: `FilePortion` (`{ id }`), a
-  list of them, or `FilePortionWrap` (`{ pair: { id }, custom }`; reads give `FileWrap`). Both
-  ways to extend stay: a field of the file itself extends `FilePair`; a field of its use in one
+- `@FileRelation({ hook?, isMany?, isWrapped? })` marks a file field: `FileRef` (`{ id }`), a
+  list of them, or `FileRefWrap` (`{ lookup: { id }, custom }`; reads give `FileWrap`). Both
+  ways to extend stay: a field of the file itself extends `FileLookup`; a field of its use in one
   record goes into `custom`.
-- A write stores only the ids, checks the files it gains with one `pairs` per hook (a missing
+- A write stores only the ids, checks the files it gains with one `lookups` per hook (a missing
   file is `RelationNotFoundError`), and writes one `entity.files-changed` event in the record's
   transaction: per hook the files gained (one `claim`) and lost (one `release`). A removed record
   releases everything (`release` without files); a trashed one keeps its files, so it can come
@@ -270,7 +270,7 @@ range?)` for downloads through the service (`hasContent`), `replace(id, content,
   calls of one record keep their order without waiting behind its other events while the
   service is down. A direct call after the write was dropped: a failed one left to the outbox
   could run after a later write's call and claim a file the record had already let go.
-- Reads turn the portions into `FilePair`s through `pairSources.file(hook)`, in parts of
+- Reads turn the refs into `FileLookup`s through `lookupSources.file(hook)`, in parts of
   `RelationSettings.partSize`, never cached (a link may be signed and expire); a file the service
   lacks is `?{id}`, as a relation is.
 - `@leyyo/entity` never imports `@leyyo/file`: it reads `fileHooks` on `globalThis` and calls a
@@ -289,9 +289,9 @@ when the client goes away.
 
 - **One decorator for one file and many:** `@FileDownload` reads what the handler returns: a
   string or `{ key, name? }` is a bucket key, `{ id, name? }` a file of the file hook (a
-  `FilePortion`, a `FilePair`), a list of them a zip. The route's own decorators give the path and
+  `FileRef`, a `FileLookup`), a list of them a zip. The route's own decorators give the path and
   the security, which runs first; the decorator is an interceptor tagged `answers-result`.
-- **Headers before bytes:** the file is found (`pairs` in one call per hook, `stat` per key) and
+- **Headers before bytes:** the file is found (`lookups` in one call per hook, `stat` per key) and
   every header set before the chunks are returned; a missing file is 404 before the first byte,
   also in a zip. The bytes are opened only then (`content(id, range)` of the hook, `get` of the
   bucket), and the content stream of a zip entry only when the archive reaches it.
@@ -307,10 +307,10 @@ when the client goes away.
 - **Entity tags:** a bucket key has the storage's; a file of the hook a hash of its id, its
   version (when the hook has `info`) or else its size, and its media type. A file service whose
   `replace` keeps the size changes the version, so a tag never outlives the content.
-- **Redirect by default:** a pair with a signed HTTP(S) `url` answers 302, so the bytes go from the
+- **Redirect by default:** a lookup with a signed HTTP(S) `url` answers 302, so the bytes go from the
   storage to the client; `mode: 'stream'` sends them through the service (a link that must not
   leave the network, a storage the client cannot reach). A `url` of another scheme is streamed.
-- **Names (file-3):** the decorator's, the handler's, the pair's, else
+- **Names (file-3):** the decorator's, the handler's, the lookup's, else
   `{service}-{yyyyMMdd-HHmmss}.{ext}` in UTC, never the framework's name. `fileNames` and the
   table `mediaTypes` live in `@leyyo/file`, so the direct uploads clean names with the same code.
   An extension of another type is replaced rather than kept (`report.pdf` sent as PNG is
@@ -385,4 +385,4 @@ large file never passes through a pod.
 - **Completion:** the object is copied under its key and the waiting one deleted, then saved
   through the hook with `location` and the id as `idempotencyKey`; the content given to `save` is
   opened only when the service reads it, so a service that takes the location never streams. A
-  completion repeated after the move finds the file under its key and gets the same pair.
+  completion repeated after the move finds the file under its key and gets the same lookup.

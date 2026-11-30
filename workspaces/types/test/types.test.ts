@@ -1,40 +1,40 @@
 import { describe, expectTypeOf, test } from 'vitest';
-import type { Pair, PairWrap, Portion } from '@leyyo/entity-types';
+import type { DisplayLookup, LookupWrap, BaseRef } from '@leyyo/entity-types';
 import type {
   DirectUploadLink,
   DirectUploadRequest,
-  FilePair,
-  FilePortion,
-  FilePortionWrap,
+  FileLookup,
+  FileRef,
+  FileRefWrap,
   FileWrap,
 } from '@leyyo/file-types';
 
 describe('file types', () => {
-  test('[file-t49] a file portion is a portion, a file pair a pair with its media type and size', () => {
-    expectTypeOf<FilePortion>().toExtend<Portion>();
-    expectTypeOf<FilePair>().toExtend<Pair>();
+  test('[file-t49] a file ref is a ref, a file lookup a lookup with its media type and size', () => {
+    expectTypeOf<FileRef>().toExtend<BaseRef>();
+    expectTypeOf<FileLookup>().toExtend<DisplayLookup>();
     expectTypeOf<{
       id: 'f1';
       name: 'a.png';
       mimeType: 'image/png';
       sizeBytes: 3;
-    }>().toExtend<FilePair>();
-    expectTypeOf<{ id: 'f1'; name: 'a.png' }>().not.toExtend<FilePair>();
-    expectTypeOf<FilePair['thumbUrl']>().toEqualTypeOf<string | undefined>();
+    }>().toExtend<FileLookup>();
+    expectTypeOf<{ id: 'f1'; name: 'a.png' }>().not.toExtend<FileLookup>();
+    expectTypeOf<FileLookup['thumbUrl']>().toEqualTypeOf<string | undefined>();
   });
 
-  test('[file-t50] a wrap holds the pair and the values of its use; the stored form the portion', () => {
+  test('[file-t50] a wrap holds the lookup and the values of its use; the stored form the ref', () => {
     expectTypeOf<FileWrap<{ caption: string }>>().toEqualTypeOf<
-      PairWrap<FilePair, { caption: string }>
+      LookupWrap<FileLookup, { caption: string }>
     >();
-    expectTypeOf<{ pair: { id: 'f1' }; custom: { caption: 'Front' } }>().toExtend<
-      FilePortionWrap<{ caption: string }>
+    expectTypeOf<{ lookup: { id: 'f1' }; custom: { caption: 'Front' } }>().toExtend<
+      FileRefWrap<{ caption: string }>
     >();
-    expectTypeOf<{ pair: { id: 'f1' } }>().not.toExtend<FileWrap>();
-    interface ImagePair extends FilePair {
+    expectTypeOf<{ lookup: { id: 'f1' } }>().not.toExtend<FileWrap>();
+    interface ImageLookup extends FileLookup {
       width: number;
     }
-    expectTypeOf<PairWrap<ImagePair>['pair']['width']>().toEqualTypeOf<number>();
+    expectTypeOf<LookupWrap<ImageLookup>['lookup']['width']>().toEqualTypeOf<number>();
   });
 
   test('[file-t105] a direct upload is declared by name, type and size, and answered by a put link', () => {

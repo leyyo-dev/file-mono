@@ -2,13 +2,13 @@
   "version": 1,
   "package": {
     "name": "@leyyo/file-types",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "packages": {
     "leyyo.entity": "@leyyo/entity-types"
   },
   "versions": {
-    "@leyyo/entity-types": "2.0.20"
+    "@leyyo/entity-types": "2.0.23"
   },
   "types": {
     "leyyo.file.DirectUploadLink": {
@@ -45,10 +45,10 @@
         }
       }
     },
-    "leyyo.file.FilePair": {
+    "leyyo.file.FileLookup": {
       "example": "`{ id: 'f1', name: 'cover.jpg', mimeType: 'image/jpeg', sizeBytes: 48213, url: 'https://...' }`",
       "extends": [
-        "leyyo.entity.Pair"
+        "leyyo.entity.DisplayLookup"
       ],
       "fields": {
         "id": {
@@ -65,10 +65,10 @@
         }
       }
     },
-    "leyyo.file.FilePortion": {
+    "leyyo.file.FileRef": {
       "example": "`avatar: { id: 'f1' }`",
       "extends": [
-        "leyyo.entity.Portion"
+        "leyyo.entity.BaseRef"
       ],
       "fields": {
         "id": {
@@ -76,14 +76,14 @@
         }
       }
     },
-    "leyyo.file.FilePortionWrap": {
-      "example": "`cover: { pair: { id: 'f1' }, custom: { caption: 'Front' } }`",
+    "leyyo.file.FileRefWrap": {
+      "example": "`cover: { lookup: { id: 'f1' }, custom: { caption: 'Front' } }`",
       "params": [
         "E"
       ],
       "fields": {
-        "pair": {
-          "type": "leyyo.file.FilePortion"
+        "lookup": {
+          "type": "leyyo.file.FileRef"
         },
         "custom": {
           "type": "E | undefined"

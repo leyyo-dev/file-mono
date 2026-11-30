@@ -224,7 +224,7 @@ function checkAtStart(route: ChunkedRoute): void {
  * the last chunk arrives they are put together into the target bucket, a buffer or a temp file,
  * checked by the content rules, and the handler gets the `ChunkedFile`; what it returns is the
  * answer of that last `PATCH`. With a file hook on the uploader the file is saved through it first:
- * the handler finds its `FilePair` in `file.pair`, and a handler that returns nothing answers it.
+ * the handler finds its `FileLookup` in `file.lookup`, and a handler that returns nothing answers it.
  *
  * ```ts
  * @Controller({ path: '/avatars' })

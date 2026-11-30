@@ -25,7 +25,7 @@ export interface FileDownloadOptions<R = never> {
   /**
    * The file name, first of all names (file-3): fixed, or made from the result and the input. A
    * name that cleaning leaves empty, or `undefined`, falls to the next: the name the handler
-   * returned, the pair's `name`, then `{service}-{yyyyMMdd-HHmmss}.{ext}`.
+   * returned, the lookup's `name`, then `{service}-{yyyyMMdd-HHmmss}.{ext}`.
    */
   readonly fileName?: string | ((result: R, input: unknown) => string | undefined);
   /** The media type of the answer instead of the stored one (`application/octet-stream` without both). */
@@ -37,7 +37,7 @@ export interface FileDownloadOptions<R = never> {
    */
   readonly disposition?: DownloadDisposition;
   /**
-   * A file of the hook whose pair has a signed HTTP(S) `url`: `redirect` (the default) answers
+   * A file of the hook whose lookup has a signed HTTP(S) `url`: `redirect` (the default) answers
    * 302 to it, so the bytes never pass through the service; `stream` sends them through it, with
    * `content(id, range)` of the hook.
    */
@@ -106,7 +106,7 @@ class DownloadFlow {
       [result],
       options,
       call.member,
-      (pair) => isStream || pair.url === undefined || !/^https?:\/\//i.test(pair.url),
+      (lookup) => isStream || lookup.url === undefined || !/^https?:\/\//i.test(lookup.url),
     );
     if (source === undefined) {
       return undefined;
@@ -136,7 +136,7 @@ class DownloadFlow {
     const fileName = fileNames.of({
       given: call.given,
       handler: source.name,
-      pair: source.pair?.name,
+      lookup: source.lookup?.name,
       mediaType,
     });
     httpDownload.attach(call.ctx, {
@@ -165,7 +165,7 @@ class DownloadFlow {
       name: fileNames.unique(
         fileNames.of({
           handler: source.name,
-          pair: source.pair?.name,
+          lookup: source.lookup?.name,
           mediaType: source.mediaType,
         }),
         taken,
@@ -280,24 +280,24 @@ function validate(options: FileDownloadOptions<unknown>): void {
 
 /**
  * Answers the file the handler names, streamed, never whole in memory: a file of the file hook
- * (`{ id }`, a `FilePortion`) or a key of a bucket (a string), each with an optional `name`; a
+ * (`{ id }`, a `FileRef`) or a key of a bucket (a string), each with an optional `name`; a
  * list of them is one zip. The route's own decorators give the path and its security, which runs
  * first.
  *
  * The answer: the file name of file-3 in `Content-Disposition` (`attachment`, `inline` only for
  * safe types), the media type, `X-Content-Type-Options: nosniff`, `Cache-Control`, `ETag`,
  * `Content-Length` and `Accept-Ranges: bytes`; `If-None-Match` answers 304, `Range` 206 with
- * `Content-Range` (416 outside the file). A pair with a signed link answers 302 to it unless
+ * `Content-Range` (416 outside the file). A lookup with a signed link answers 302 to it unless
  * `mode: 'stream'`.
  *
  * ```ts
  * @Get('/:orderId/invoice')
  * @FileDownload({ fileName: (r: { no: string }) => `invoice-${r.no}.pdf` })
- * async invoice(input: OrderRef): Promise<FilePortion & { no: string }> { ... }
+ * async invoice(input: OrderRef): Promise<FileRef & { no: string }> { ... }
  *
  * @Get('/:orderId/photos.zip')
  * @FileDownload({ fileName: 'photos.zip' })
- * photos(input: OrderRef): Promise<FilePortion[]> { ... }
+ * photos(input: OrderRef): Promise<FileRef[]> { ... }
  * ```
  */
 export const FileDownload = def.factory(<R>(options: FileDownloadOptions<R> = {}) => {

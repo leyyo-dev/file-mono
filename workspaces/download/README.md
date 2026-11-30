@@ -40,7 +40,7 @@ Stability: stable — follows semantic versioning from 1.0.
 File downloads on routes of `@leyyo/server`, streamed, never whole in memory:
 
 - `@FileDownload(...)`: the file a handler names, a file of the file hook (`{ id }`, a
-  `FilePortion`) or a key of a bucket, with ranges, entity tags, a safe name and the right
+  `FileRef`) or a key of a bucket, with ranges, entity tags, a safe name and the right
   `Content-Disposition`; a list of them as one zip.
 - `@FileExport(...)`: a list of rows as CSV (`CsvFormat`) or XLSX (`XlsxFormat` of
   `@leyyo/file-xlsx`), written row by row.
@@ -81,7 +81,7 @@ class OrderController {
 | `fileName`     | file-3's rule       | the name, fixed or from the result and the input                                                 |
 | `mediaType`    | the stored one      | the media type of the answer                                                                     |
 | `disposition`  | `auto`              | `auto` is `inline` only for raster images and PDF (`mediaTypes.isInlineSafe`), else `attachment` |
-| `mode`         | `redirect`          | a pair with a signed HTTP(S) `url` answers 302 to it; `stream` sends it through the service      |
+| `mode`         | `redirect`          | a lookup with a signed HTTP(S) `url` answers 302 to it; `stream` sends it through the service    |
 | `hook`         | `main`              | the file hook of `{ id }` results                                                                |
 | `bucket`       | `main`              | the bucket of key results (`@leyyo/bucket`, an optional peer)                                    |
 | `cacheControl` | `private, no-cache` | `Cache-Control` (`private, no-store` for a zip)                                                  |
@@ -103,7 +103,7 @@ The answer carries `Content-Type`, `Content-Disposition` (non-ASCII names as `fi
 ### The file name (file-3)
 
 The first that is given, cleaned: the decorator's `fileName`, the `name` the handler returned,
-the `FilePair`'s `name`, else `{service basic-name}-{yyyyMMdd-HHmmss}.{ext}` in UTC
+the `FileLookup`'s `name`, else `{service basic-name}-{yyyyMMdd-HHmmss}.{ext}` in UTC
 (`orders-api-20261127-143005.pdf`, `fileNames` of `@leyyo/file`). Cleaning drops path parts,
 control and bidirectional characters and leading dots and cuts at 200 characters. The extension
 comes from the media type (`mediaTypes.extensionOf`): added when the name has none or an unknown
@@ -120,7 +120,7 @@ Entries are stored, not compressed: images, video, PDF and office files are comp
 @Get('/:repairId/photos')
 @Input(RepairRef)
 @FileDownload({ fileName: (_r, i: RepairRef) => `repair-${i.repairId}-photos` })
-async photos(input: RepairRef): Promise<FilePortion[]> {
+async photos(input: RepairRef): Promise<FileRef[]> {
   return (await this.repairs.get(input.repairId)).photos;
 }
 ```

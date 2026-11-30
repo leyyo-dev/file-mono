@@ -10,13 +10,13 @@ afterEach(() => {
 });
 
 describe('fileNames', () => {
-  test('[file-t76] takes the first name given: the decorator, the handler, the pair, then a made one in UTC', () => {
+  test('[file-t76] takes the first name given: the decorator, the handler, the lookup, then a made one in UTC', () => {
     runtimeInfo.use({ name: '@acme/orders-api' });
-    const of = (given?: string, handler?: string, pair?: string): string =>
-      fileNames.of({ given, handler, pair, mediaType: 'application/pdf', now: NOW });
-    assert.equal(of('fixed.pdf', 'handler.pdf', 'pair.pdf'), 'fixed.pdf');
-    assert.equal(of(undefined, 'handler.pdf', 'pair.pdf'), 'handler.pdf');
-    assert.equal(of('  ', '../', 'pair.pdf'), 'pair.pdf');
+    const of = (given?: string, handler?: string, lookup?: string): string =>
+      fileNames.of({ given, handler, lookup, mediaType: 'application/pdf', now: NOW });
+    assert.equal(of('fixed.pdf', 'handler.pdf', 'lookup.pdf'), 'fixed.pdf');
+    assert.equal(of(undefined, 'handler.pdf', 'lookup.pdf'), 'handler.pdf');
+    assert.equal(of('  ', '../', 'lookup.pdf'), 'lookup.pdf');
     assert.equal(of(), 'orders-api-20261127-143005.pdf');
     assert.equal(
       fileNames.of({ mediaType: 'application/x-unknown', now: NOW }),

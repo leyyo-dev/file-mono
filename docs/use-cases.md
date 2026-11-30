@@ -25,7 +25,7 @@ S3-compatible bucket, the bytes, or a temp file) and its answer goes to the clie
 other route, no second server inside the service, and nothing in a pod's memory between chunks.
 
 **file-u44** file-t4, file-t5, file-t6, file-t11, file-t12, file-t13, file-t14, file-t15, file-t16, file-t19, file-t20
-**file-e45** file-t8, file-t17, file-t120, file-t121, file-t122, file-t123, file-t124, file-t125, file-t126 — the last chunk sent again after a lost answer is answered again with the completion's status and body (the `FilePair` too), never stored or handed over twice; while completing it is 423, another chunk 409, and an answer over 64 KiB or of a route with `shouldKeepAnswer: false` is not kept (204 with the offset)
+**file-e45** file-t8, file-t17, file-t120, file-t121, file-t122, file-t123, file-t124, file-t125, file-t126 — the last chunk sent again after a lost answer is answered again with the completion's status and body (the `FileLookup` too), never stored or handed over twice; while completing it is 423, another chunk 409, and an answer over 64 KiB or of a route with `shouldKeepAnswer: false` is not kept (204 with the offset)
 **file-e46** file-t6, file-t21 — after a cut the client asks with HEAD and goes on from the offset, on any pod
 **file-d47** file-t28 — a chunkSizeBytes over the server's bodyLimitBytes stops the start instead of failing every PATCH with 413
 
@@ -135,14 +135,14 @@ replaced), and every read that shows a bike asks the service for the links of it
 one or batched by hand.
 
 **What Leyyo offers.** The SDK attaches a file hook (`AcmeFileHook.create().attach()`); the
-chunked upload saves the file through it and answers its `FilePair`, a `newly` file
+chunked upload saves the file through it and answers its `FileLookup`, a `newly` file
 (`.hook('main')`). A `@FileRelation()` field of the entity keeps its id; the repository claims the
 files a write gains and releases the ones it loses, through the outbox, after the write; reads give
-the `FilePair`s in one call per hook. Where files live, their links and their expiry stay the
+the `FileLookup`s in one call per hook. Where files live, their links and their expiry stay the
 service's.
 
 **What it brings.** No file code in the services that keep files; a claim is never lost with the
-write it belongs to; the front end sends back the pair it got and reads pairs.
+write it belongs to; the front end sends back the lookup it got and reads lookups.
 
 **file-u69** file-t49, file-t50, file-t56, file-t57, file-t58, file-t59, file-t60, file-t61, file-t62, file-t63, file-t64
 **file-u70** entity-t620, entity-t621, entity-t622, entity-t623, entity-t624, entity-t625, entity-t626, entity-t627
@@ -168,8 +168,8 @@ choice between `inline` and `attachment` are each team's own code.
 handler returns `{ id }` (a file of the file hook), a bucket key, or `{ id, name }`; the decorator
 answers it streamed with `ETag`, `Content-Length`, `Accept-Ranges`, 206 and 416, 304,
 `nosniff`, `inline` only for raster images and PDF, and the name of file-3's rule: the
-decorator's, the handler's, the pair's, else `{service}-{yyyyMMdd-HHmmss}.{ext}` in UTC with the
-extension of one table (`mediaTypes`). A pair with a signed link answers 302 so the bytes never
+decorator's, the handler's, the lookup's, else `{service}-{yyyyMMdd-HHmmss}.{ext}` in UTC with the
+extension of one table (`mediaTypes`). A lookup with a signed link answers 302 so the bytes never
 pass through the service; `checkContent` refuses a file whose first bytes are not its type.
 
 **What it brings.** Downloads that resume and cache like static files, from any storage or file
@@ -241,7 +241,7 @@ and a repeated completion gets the same file.
 owner check and file hook as the chunked uploads.
 
 **file-u112** file-t98, file-t99, file-t100, file-t101, file-t102, file-t103, file-t105
-**file-e115** file-t100 — a completion repeated after a lost answer finds the file under its key and gets the same pair
+**file-e115** file-t100 — a completion repeated after a lost answer finds the file under its key and gets the same lookup
 **file-d118** file-t101 — an object whose content breaks the rules is deleted at the completion, never left in the bucket
 
 ## React to an upload's life without hooks in the core (2026-11-28)
@@ -256,7 +256,7 @@ the events by hand and writes the metrics around them itself.
 
 **What Leyyo offers.** `uploader.on('created' | 'completed' | 'expired', listener)` of
 `@leyyo/file-chunked`, in the process, after the state is stored: `completed` says where the file
-went (`key`, `bucket`, the `FilePair` of the file hook), never its bytes; `expired` carries the ids
+went (`key`, `bucket`, the `FileLookup` of the file hook), never its bytes; `expired` carries the ids
 a sweep removed. The counters `file_chunked_uploads_started_total`, `..._completed_total` and
 `..._expired_total` move with every event, by uploader.
 

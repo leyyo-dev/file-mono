@@ -45,7 +45,7 @@ class VideoController {
   })
   @Output('unknown')
   uploaded(file: DirectFile): Promise<void> {
-    // file.pair: the newly file of the file service; nothing returned answers it.
+    // file.lookup: the newly file of the file service; nothing returned answers it.
     return Promise.resolve();
   }
 }
@@ -83,7 +83,7 @@ class VideoController {
 - Nothing is kept between the two calls. The upload id is a random id (192 bits) and the name;
   the waiting object's key is `{incomingPrefix}{hash of the owner}/{id}`, so another caller's
   completion finds nothing (404). A completion repeated after a lost answer finds the file under
-  its key and gets the same pair (the id is the idempotency key of `save`).
+  its key and gets the same lookup (the id is the idempotency key of `save`).
 - Give the bucket a lifecycle rule that removes objects under `incoming/` after a day: uploads
   never completed are left there.
 - The size: S3 and its vendors (MinIO, R2, ...), GCS and the file-system and SFTP buckets bind the

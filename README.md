@@ -19,8 +19,8 @@ the content probe, and the file hook to the file service that keeps the files.
 
 Workspaces (each versions on its own):
 
-- `workspaces/types`: `@leyyo/file-types`, the file types shared with front ends: `FilePortion`
-  (what an entity keeps), `FilePair` (what reads and uploads give) and `FileWrap` (`x-js-component`).
+- `workspaces/types`: `@leyyo/file-types`, the file types shared with front ends: `FileRef`
+  (what an entity keeps), `FileLookup` (what reads and uploads give) and `FileWrap` (`x-js-component`).
 - `workspaces/base`: `@leyyo/file`, the file hook: the port an outside file service implements and
   its SDK attaches, which Leyyo calls to save, claim, release and read files; a memory hook under
   `/testing` (`x-be-component`).

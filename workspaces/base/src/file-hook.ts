@@ -1,5 +1,5 @@
 import { attachGuard, DeveloperError } from '@leyyo/core';
-import type { FilePair } from '@leyyo/file-types';
+import type { FileLookup } from '@leyyo/file-types';
 import { fileHooks } from './file-hooks.ts';
 import type {
   FileClaim,
@@ -28,7 +28,7 @@ const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
  * attaches it (`AcmeFileHook.create().configure({ ... }).attach()`), and `fileHooks.get(name)`
  * finds it.
  *
- * Required: `pairs` (and `pair`), `save`, `claim`, `release` and `delete`. Optional, each with its
+ * Required: `lookups` (and `lookup`), `save`, `claim`, `release` and `delete`. Optional, each with its
  * flag so callers check before use: `info` and `exists` (`hasInfo`), `content` (`hasContent`),
  * `replace` (`hasReplace`); a hook has one when it overrides the method. Not in the hook, as the
  * service's own API: visibility and links, listing and filtering files, and the service's own
@@ -63,21 +63,21 @@ export abstract class FileHook {
   }
 
   /**
-   * The pairs of the files of the ids, in their order; a file the service does not have (or does
+   * The lookups of the files of the ids, in their order; a file the service does not have (or does
    * not show) is left out. Leyyo sends many ids in one call.
    */
-  abstract pairs(ids: readonly string[]): Promise<FilePair[]>;
+  abstract lookups(ids: readonly string[]): Promise<FileLookup[]>;
 
-  /** The pair of one file, or `undefined`; `pairs` of the one id unless the hook has its own. */
-  async pair(id: string): Promise<FilePair | undefined> {
-    return (await this.pairs([id]))[0];
+  /** The lookup of one file, or `undefined`; `lookups` of the one id unless the hook has its own. */
+  async lookup(id: string): Promise<FileLookup | undefined> {
+    return (await this.lookups([id]))[0];
   }
 
   /**
-   * Makes a new file of the bytes, in the `newly` state, and gives its pair. A `newly` file that no
+   * Makes a new file of the bytes, in the `newly` state, and gives its lookup. A `newly` file that no
    * record claims expires when the service says so.
    */
-  abstract save(content: FileContent, input: FileSaveInput): Promise<FilePair>;
+  abstract save(content: FileContent, input: FileSaveInput): Promise<FileLookup>;
 
   /** A record claims files: they are kept (and leave the `newly` state) while it keeps them. */
   abstract claim(input: FileClaim): Promise<void>;
@@ -89,7 +89,7 @@ export abstract class FileHook {
   abstract delete(ids: readonly string[]): Promise<void>;
 
   /**
-   * What the service tells of a file: its pair, state, version and owners; `undefined` when it has
+   * What the service tells of a file: its lookup, state, version and owners; `undefined` when it has
    * none. Only when `hasInfo`.
    * @throws {DeveloperError} `leyyo.file.hook.unsupported` when the hook has no `info`.
    */
@@ -116,11 +116,11 @@ export abstract class FileHook {
   }
 
   /**
-   * Puts new bytes into a file under its id, raising its version; gives its new pair. Only when
+   * Puts new bytes into a file under its id, raising its version; gives its new lookup. Only when
    * `hasReplace`.
    * @throws {DeveloperError} `leyyo.file.hook.unsupported` when the hook has no `replace`.
    */
-  replace(id: string, _content: FileContent, input: FileReplaceInput): Promise<FilePair> {
+  replace(id: string, _content: FileContent, input: FileReplaceInput): Promise<FileLookup> {
     return Promise.reject(
       this._unsupported('replace', 'hasReplace', { id, version: input.version }),
     );
@@ -165,7 +165,7 @@ export abstract class FileHook {
  *   static create(name?: string): FileHookSetup<AcmeFileHook> {
  *     return new FileHookSetup(name, (n) => new AcmeFileHook(n));
  *   }
- *   // pairs, save, claim, release, delete: calls of the Acme SDK
+ *   // lookups, save, claim, release, delete: calls of the Acme SDK
  * }
  * ```
  */

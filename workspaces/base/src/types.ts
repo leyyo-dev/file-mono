@@ -1,4 +1,4 @@
-import type { FilePair } from '@leyyo/file-types';
+import type { FileLookup } from '@leyyo/file-types';
 import type { FileState } from './file-state.ts';
 
 /**
@@ -89,8 +89,8 @@ export interface FileRange {
   readonly endBytes?: number;
 }
 
-/** What the service tells of a file besides its pair (`info`). */
-export interface FileInfo extends FilePair {
+/** What the service tells of a file besides its lookup (`info`). */
+export interface FileInfo extends FileLookup {
   readonly state: FileState;
   /**
    * When it was saved (ISO 8601, UTC).

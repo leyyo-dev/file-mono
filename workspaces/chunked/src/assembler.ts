@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
-import type { FilePair } from '@leyyo/file';
+import type { FileLookup } from '@leyyo/file';
 import type { FileProbe } from '@leyyo/file-upload';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
@@ -124,7 +124,7 @@ class ChunkAssembler {
     target: AssemblyTarget,
     record: ChunkedUploadRecord,
     written: Written,
-    probed: { readonly probe: FileProbe; readonly checked: unknown; readonly pair?: FilePair },
+    probed: { readonly probe: FileProbe; readonly checked: unknown; readonly lookup?: FileLookup },
   ): ChunkedFile {
     const base = {
       uploadId: record.id,
@@ -136,7 +136,7 @@ class ChunkAssembler {
       checked: probed.checked,
       metadata: record.metadata,
       owner: record.owner,
-      ...(probed.pair === undefined ? {} : { pair: probed.pair }),
+      ...(probed.lookup === undefined ? {} : { lookup: probed.lookup }),
     };
     if (written.key !== undefined) {
       return { ...base, key: written.key, bucket: target.uploader.target.name };

@@ -6,7 +6,7 @@ import {
   type BucketBase,
   type BucketObjectInfo,
 } from '@leyyo/bucket';
-import { fileHooks, fileNames, type FileContent, type FilePair } from '@leyyo/file';
+import { fileHooks, fileNames, type FileContent, type FileLookup } from '@leyyo/file';
 import type { DirectUploadLink } from '@leyyo/file-types';
 import { fileProber } from '@leyyo/file-probe';
 import { HTTP_REQUEST, HTTP_RESPONSE, type HttpResponseControl } from '@leyyo/server';
@@ -141,7 +141,7 @@ class DirectFlow {
   /**
    * `POST <path>/:uploadId/complete`: checks the sent object, moves it under its key, saves it through the
    * hook and hands it to the handler. A repeat after the move finds the file under its key and
-   * gets the same pair (the id is the idempotency key).
+   * gets the same lookup (the id is the idempotency key).
    */
   private async _complete(call: Call, ref: UploadRef): Promise<unknown> {
     const { route, bucket } = call;
@@ -163,7 +163,7 @@ class DirectFlow {
       }
       probe = await this._probe(bucket, key, info);
     }
-    const pair = await this._save(call, {
+    const lookup = await this._save(call, {
       key,
       ref,
       mimeType: probe.mediaType,
@@ -179,11 +179,11 @@ class DirectFlow {
       probe: { ...probe.probe, name: ref.name },
       ...(checked === undefined ? {} : { checked }),
       ...(call.owner === undefined ? {} : { owner: call.owner }),
-      ...(pair === undefined ? {} : { pair }),
+      ...(lookup === undefined ? {} : { lookup }),
     };
     call.ctx.$leyyo.setInput(file);
     const answer = await call.handler();
-    const result = answer === undefined ? pair : answer;
+    const result = answer === undefined ? lookup : answer;
     call.response.setStatus(result === undefined ? 204 : 200);
     log.debug('direct upload completed', { bucket: bucket.name, sizeBytes: info.size });
     return result;
@@ -269,7 +269,7 @@ class DirectFlow {
    * Saves the file through the route's hook, when it has one; the service is told where the bytes
    * are (`location`) and reads them from the stream only if it needs them.
    */
-  private async _save(call: Call, file: SavedFile): Promise<FilePair | undefined> {
+  private async _save(call: Call, file: SavedFile): Promise<FileLookup | undefined> {
     const { route, bucket } = call;
     const { key, ref, mimeType, sizeBytes } = file;
     if (route.options.hook === undefined) {

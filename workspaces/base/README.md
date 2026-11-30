@@ -40,7 +40,7 @@ import {
   fileHooks,
   type FileClaim,
   type FileContent,
-  type FilePair,
+  type FileLookup,
   type FileRelease,
   type FileSaveInput,
 } from '@leyyo/file';
@@ -50,10 +50,10 @@ export class AcmeFileHook extends FileHook {
   static create(name?: string): FileHookSetup<AcmeFileHook> {
     return new FileHookSetup(name, (n) => new AcmeFileHook(n));
   }
-  pairs(ids: readonly string[]): Promise<FilePair[]> {
+  lookups(ids: readonly string[]): Promise<FileLookup[]> {
     /* one call for many ids */
   }
-  save(content: FileContent, input: FileSaveInput): Promise<FilePair> {
+  save(content: FileContent, input: FileSaveInput): Promise<FileLookup> {
     /* a newly file */
   }
   claim(input: FileClaim): Promise<void> {
@@ -77,7 +77,7 @@ if (hook.hasContent) {
 
 | Member                                       | What it does                                                                                            |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `pairs(ids)`, `pair(id)`                     | the `FilePair`s of files; a file the service lacks is left out                                          |
+| `lookups(ids)`, `lookup(id)`                 | the `FileLookup`s of files; a file the service lacks is left out                                        |
 | `save(content, input)`                       | a new `newly` file of a stream; `name`, `mimeType`, `sizeBytes`, `ruleId`, `idempotencyKey`, `location` |
 | `claim({ owner, files })`                    | a record keeps the files; `owner` is `{ urn, id }`                                                      |
 | `release({ owner, files? })`                 | a record lets them go; without `files` every file of the owner                                          |
@@ -115,7 +115,7 @@ fileNames.clean('../../etc/passwd'); // 'passwd'
 fileNames.unique('a.png', taken); // 'a.png', then 'a (2).png'
 ```
 
-- `fileNames.of`: the first name given (the decorator's, the handler's, the pair's) that is left
+- `fileNames.of`: the first name given (the decorator's, the handler's, the lookup's) that is left
   after cleaning, else `{service basic-name}-{yyyyMMdd-HHmmss}.{ext}` in UTC; the service is the
   application's package name without its scope (`runtimeInfo`), `download` without one.
 - Cleaning drops path parts, C0 and C1 controls, the bidirectional marks (`U+202E` makes

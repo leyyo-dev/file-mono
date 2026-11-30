@@ -16,8 +16,8 @@ export interface FileNameSources {
   readonly given?: string | undefined;
   /** The name the handler returned with the file. */
   readonly handler?: string | undefined;
-  /** The `name` of the file's `FilePair` (the name it was uploaded with). */
-  readonly pair?: string | undefined;
+  /** The `name` of the file's `FileLookup` (the name it was uploaded with). */
+  readonly lookup?: string | undefined;
   /** The media type of the answer; its extension ends the name. */
   readonly mediaType: string;
   /** The time of a made name; now by default. */
@@ -27,7 +27,7 @@ export interface FileNameSources {
 /** The names of downloaded files. */
 export interface FileNames {
   /**
-   * The name of a download: the first of the decorator's, the handler's and the pair's names that
+   * The name of a download: the first of the decorator's, the handler's and the lookup's names that
    * is left after cleaning, else `{service basic-name}-{yyyyMMdd-HHmmss}.{ext}` in UTC
    * (`orders-api-20261127-143005.xlsx`), never the framework's name. The extension comes from the
    * media type (`mediaTypes.extensionOf`): added when the name has none or one the table does not
@@ -54,7 +54,7 @@ export interface FileNames {
 
 class FileNamesImpl implements FileNames {
   of(sources: FileNameSources): string {
-    for (const given of [sources.given, sources.handler, sources.pair]) {
+    for (const given of [sources.given, sources.handler, sources.lookup]) {
       const cleaned = this.clean(given);
       if (cleaned !== undefined) {
         return this.withExtension(cleaned, sources.mediaType);
@@ -146,5 +146,5 @@ class FileNamesImpl implements FileNames {
   }
 }
 
-/** The names of downloaded files: `fileNames.of({ pair: 'a.png', mediaType: 'image/png' })`. */
+/** The names of downloaded files: `fileNames.of({ lookup: 'a.png', mediaType: 'image/png' })`. */
 export const fileNames: FileNames = new FileNamesImpl();

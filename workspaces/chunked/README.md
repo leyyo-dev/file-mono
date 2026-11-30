@@ -218,11 +218,11 @@ closes.
 function that removes the listener. Every pod sends the events of the calls and the sweeps it ran
 itself; nothing goes over the hub.
 
-| Event       | When                                                        | Data                                                                                                                  |
-| ----------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `created`   | the creation (`POST`) was stored                            | `ChunkedUploadCreated`: `uploader`, `id`, `route`, `owner?`, `lengthBytes`, `metadata`                                |
-| `completed` | the parts were put together, handed over and stored `done`  | `ChunkedUploadCompleted`: also `form`, `name?`, `mediaType`, `sizeBytes`, `key?`, `bucket?`, `pair?`; never the bytes |
-| `expired`   | a sweep removed uploads, or a call found its upload expired | `ChunkedUploadsExpired`: `uploader`, `ids` (all a sweep removed; none sent when it removed none; one for a call)      |
+| Event       | When                                                        | Data                                                                                                                    |
+| ----------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `created`   | the creation (`POST`) was stored                            | `ChunkedUploadCreated`: `uploader`, `id`, `route`, `owner?`, `lengthBytes`, `metadata`                                  |
+| `completed` | the parts were put together, handed over and stored `done`  | `ChunkedUploadCompleted`: also `form`, `name?`, `mediaType`, `sizeBytes`, `key?`, `bucket?`, `lookup?`; never the bytes |
+| `expired`   | a sweep removed uploads, or a call found its upload expired | `ChunkedUploadsExpired`: `uploader`, `ids` (all a sweep removed; none sent when it removed none; one for a call)        |
 
 ```ts
 const uploader = chunkedUploaders.get('main');
@@ -254,9 +254,9 @@ With `.hook('main')` every finished file becomes a `newly` file of the file serv
 hook: with a target the bytes go to the bucket first and `save` is told where (`location`), without
 one the temp file or the buffer is streamed into `save`. The upload's id is the `idempotencyKey`,
 so a repeat of the last chunk after a failed handler gets the same file. The handler finds the
-`FilePair` in `file.pair`; a handler that returns nothing answers it (200). A record that keeps the
-file sends its id (`FilePortion`), and its repository claims it (`@FileRelation` of
-`@leyyo/entity`). Without a hook nothing changes, and there is no `FilePair`.
+`FileLookup` in `file.lookup`; a handler that returns nothing answers it (200). A record that keeps the
+file sends its id (`FileRef`), and its repository claims it (`@FileRelation` of
+`@leyyo/entity`). Without a hook nothing changes, and there is no `FileLookup`.
 
 ```ts
 AcmeFileHook.create().attach(); // the SDK of the file service
@@ -268,7 +268,7 @@ ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('mai
 - A chunk at a wrong offset: 409; the client asks with `HEAD` and goes on.
 - The same last chunk again (a lost answer): answered again, never written twice. After the
   completion it gets the completion's answer as it was: its status (200 or 204), `Upload-Offset`
-  and the handler's body (a `FilePair` with a file hook), for `doneKeepMs` (1 hour). The body is
+  and the handler's body (a `FileLookup` with a file hook), for `doneKeepMs` (1 hour). The body is
   kept as JSON with the finished upload, at most `CHUNKED_ANSWER_MAX_BYTES` (64 KiB); a larger
   body, one with no JSON form (bytes, a stream) or a route with `shouldKeepAnswer: false` keeps
   none, and the repeat answers 204 with `Upload-Offset`. Headers the handler set itself (a cookie)

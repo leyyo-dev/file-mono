@@ -7,7 +7,7 @@ import { config, DeveloperError, Field, Output, provider } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketFs, type BucketFsOptions } from '@leyyo/bucket-fs';
-import { fileHooks, type FilePair } from '@leyyo/file';
+import { fileHooks, type FileLookup } from '@leyyo/file';
 import { FileHookMemory } from '@leyyo/file/testing';
 import {
   DirectUpload,
@@ -142,8 +142,8 @@ describe('@DirectUpload', () => {
     await put(link, PNG);
     const done = await complete('', link.uploadId);
     assert.equal(done.status, 200);
-    const pair = (await done.json()) as FilePair;
-    testMatch.like(pair, { name: 'cover.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    const lookup = (await done.json()) as FileLookup;
+    testMatch.like(lookup, { name: 'cover.png', mimeType: 'image/png', sizeBytes: PNG.length });
     const id = link.uploadId.split('.')[0] ?? '';
     testMatch.like(seen.file, {
       uploadId: id,
@@ -152,7 +152,7 @@ describe('@DirectUpload', () => {
       name: 'cover.png',
       mediaType: 'image/png',
       owner: 'u1',
-      pair,
+      lookup,
     });
     testMatch.like(hook.calls.at(-1), {
       op: 'save',
@@ -192,8 +192,8 @@ describe('@DirectUpload', () => {
     const forged = await complete('', 'not-an-id');
     assert.equal(forged.status, 404);
     await forged.arrayBuffer();
-    const first = (await (await complete('', link.uploadId)).json()) as FilePair;
-    const again = (await (await complete('', link.uploadId)).json()) as FilePair;
+    const first = (await (await complete('', link.uploadId)).json()) as FileLookup;
+    const again = (await (await complete('', link.uploadId)).json()) as FileLookup;
     assert.equal(again.id, first.id);
     assert.equal(hook.ids.length, 1);
   });
@@ -218,7 +218,7 @@ describe('@DirectUpload', () => {
     assert.equal(done.status, 200);
     const id = plain.uploadId.split('.')[0] ?? '';
     assert.deepEqual(await done.json(), { key: `plain/${id}` });
-    assert.equal(seen.file?.pair, undefined);
+    assert.equal(seen.file?.lookup, undefined);
     assert.equal(seen.file?.owner, undefined);
   });
 

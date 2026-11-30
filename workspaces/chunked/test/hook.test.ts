@@ -4,7 +4,7 @@ import { config, Output, provider } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
-import { fileHooks, type FilePair } from '@leyyo/file';
+import { fileHooks, type FileLookup } from '@leyyo/file';
 import { FileHookMemory } from '@leyyo/file/testing';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
@@ -29,7 +29,7 @@ const seen: { file?: ChunkedFile } = {};
 
 @Controller({ path: '/files' })
 class FileController {
-  /** Returns nothing: the answer is the pair of the new file. */
+  /** Returns nothing: the answer is the lookup of the new file. */
   @ChunkedUpload({ path: '/plain', chunkSizeBytes: 65_536, ruleId: 'avatars' })
   @Output('unknown')
   plain(file: ChunkedFile): Promise<void> {
@@ -37,12 +37,12 @@ class FileController {
     return Promise.resolve();
   }
 
-  /** Answers of its own, the pair inside. */
+  /** Answers of its own, the lookup inside. */
   @ChunkedUpload({ path: '/own', chunkSizeBytes: 65_536 })
   @Output('unknown')
   own(file: ChunkedFile): Promise<{ kept: string | undefined }> {
     seen.file = file;
-    return Promise.resolve({ kept: file.pair?.id });
+    return Promise.resolve({ kept: file.lookup?.id });
   }
 }
 
@@ -101,7 +101,7 @@ const patchAt = (url: string): Promise<Response> =>
   });
 
 describe('chunked uploads through a file hook', () => {
-  test('[file-t62] with a target, the bytes go to the bucket, the hook saves a newly file and the answer is its pair', async () => {
+  test('[file-t62] with a target, the bytes go to the bucket, the hook saves a newly file and the answer is its lookup', async () => {
     let hook: FileHookMemory | undefined;
     const base = await start(async () => {
       const bucket = BucketMemory.create('frames').configure({}).attach();
@@ -111,10 +111,10 @@ describe('chunked uploads through a file hook', () => {
     });
     const res = await upload(base, '/plain');
     assert.equal(res.status, 200);
-    const pair = (await res.json()) as FilePair;
-    testMatch.like(pair, { name: 'dot.png', mimeType: 'image/png', sizeBytes: PNG.length });
-    testMatch.like(seen.file, { form: 'bucket', pair, key: seen.file?.uploadId });
-    testMatch.like(await hook?.info(pair.id), { state: 'newly', owners: [] });
+    const lookup = (await res.json()) as FileLookup;
+    testMatch.like(lookup, { name: 'dot.png', mimeType: 'image/png', sizeBytes: PNG.length });
+    testMatch.like(seen.file, { form: 'bucket', lookup, key: seen.file?.uploadId });
+    testMatch.like(await hook?.info(lookup.id), { state: 'newly', owners: [] });
     // The upload's id makes a repeat give the same file; the service learns where the bytes are.
     testMatch.like(hook?.calls[0], {
       op: 'save',
@@ -128,7 +128,7 @@ describe('chunked uploads through a file hook', () => {
     assert.equal((await buckets.get('frames').read(seen.file?.key ?? '')).length, PNG.length);
   });
 
-  test('[file-t126] a client that lost the answer gets the same pair again by repeating the last chunk; the file is saved once', async () => {
+  test('[file-t126] a client that lost the answer gets the same lookup again by repeating the last chunk; the file is saved once', async () => {
     const hook = FileHookMemory.create().attach();
     const base = await start(() => {
       ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
@@ -136,12 +136,12 @@ describe('chunked uploads through a file hook', () => {
     });
     const { res, url } = await uploadAt(base, '/plain');
     assert.equal(res.status, 200);
-    const pair = (await res.json()) as FilePair;
+    const lookup = (await res.json()) as FileLookup;
     const repeat = await patchAt(url);
     assert.equal(repeat.status, 200);
-    assert.deepEqual(await repeat.json(), pair);
+    assert.deepEqual(await repeat.json(), lookup);
     assert.equal(hook.calls.filter((c) => c.op === 'save').length, 1);
-    testMatch.same(hook.ids, [pair.id]);
+    testMatch.same(hook.ids, [lookup.id]);
   });
 
   test('[file-t63] without a target the hook saves the temp file; a handler that answers keeps its answer', async () => {
@@ -153,18 +153,18 @@ describe('chunked uploads through a file hook', () => {
     const res = await upload(base, '/own');
     assert.equal(res.status, 200);
     const answer = (await res.json()) as { kept: string };
-    assert.equal(answer.kept, seen.file?.pair?.id);
-    testMatch.like(seen.file, { form: 'path', pair: { mimeType: 'image/png' } });
+    assert.equal(answer.kept, seen.file?.lookup?.id);
+    testMatch.like(seen.file, { form: 'path', lookup: { mimeType: 'image/png' } });
     testMatch.same(hook.ids, [answer.kept]);
   });
 
-  test('[file-t64] without a hook nothing changes: no pair; a hook that is not attached stops the start', async () => {
+  test('[file-t64] without a hook nothing changes: no lookup; a hook that is not attached stops the start', async () => {
     const base = await start(() => {
       ChunkedUploader.create().store(memoryChunkStore()).attach();
       return Promise.resolve();
     });
     assert.equal((await upload(base, '/plain')).status, 204);
-    assert.equal(seen.file?.pair, undefined);
+    assert.equal(seen.file?.lookup, undefined);
     await chunkedUploaders.stop();
     chunkedUploaders.$testReset();
     ChunkedUploader.create('other').store(memoryChunkStore()).hook('missing').attach();
