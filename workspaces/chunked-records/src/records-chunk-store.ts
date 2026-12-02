@@ -93,8 +93,12 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 
   /**
    * Finds the entity store and checks that it gives a clock and `expire` (the TTL of the done
-   * uploads); with `shouldCreateCollections`, creates the collections first.
-   * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * uploads); with `shouldCreateCollections`, creates the collections first. `start()` of each
+   * collection makes it where `schemaSteps.isOnStart()` of `@leyyo/core` says so (development and
+   * test) and checks that it and its indexes exist, so in staging and production the start stops
+   * until `leyyo run core.schema` made them.
+   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
+   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.

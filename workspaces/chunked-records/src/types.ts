@@ -12,8 +12,10 @@ export interface RecordsChunkStoreOptions {
   readonly clockRefreshMs?: number;
   /**
    * Creates the collections and their indexes at `open` unless they exist (`applySchema`);
-   * `false` by default: DevOps or a schema command makes them, as the README says. Pods that open
-   * together may all create them; an object another pod made meanwhile counts as made.
+   * `false` by default: the schema step `records.file.{store}` of `@leyyo/core` makes them
+   * (`leyyo run core.schema`), and in development and test the start does
+   * (`schemaSteps.isOnStart`). Pods that open together may all create them; an object another pod
+   * made meanwhile counts as made.
    */
   readonly shouldCreateCollections?: boolean;
   /**
@@ -38,8 +40,9 @@ export interface RecordsChunkStore extends ChunkStore {
   /** What the schema step makes: the three collections and their indexes. */
   planSchema(): Promise<readonly string[]>;
   /**
-   * Creates the collections and their indexes unless they exist (`ensure()` of the record layer):
-   * a schema step, never on every connect.
+   * Creates the collections and their indexes unless they exist (`ensure()` of the record layer),
+   * never on every connect; the step `records.file.{store}` of `leyyo run core.schema` does the
+   * same.
    */
   applySchema(): Promise<void>;
   /** The store's clock (`now()` of the record layer). */

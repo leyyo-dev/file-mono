@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-records",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "The store of chunked uploads on the system records of @leyyo/entity-records: uploads, their chunks and their kept parts in three collections of any entity store (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB)",
   "keywords": [
     "leyyo",
