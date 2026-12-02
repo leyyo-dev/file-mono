@@ -8,8 +8,9 @@ import {
   type FieldValidator,
 } from '@leyyo/core';
 import type { FileProbe } from '@leyyo/file-upload';
-import { fileTypeFromBuffer } from 'file-type';
+import { fileTypeFromBuffer, supportedMimeTypes } from 'file-type';
 import { imageSize } from 'image-size';
+import { FileTypeMismatchError } from './errors/file-type-mismatch.error.ts';
 import type {
   ContentScanner,
   FileProber,
@@ -32,12 +33,54 @@ const UNKNOWN_TYPE = 'application/octet-stream';
 /** The type of an SVG image, which has no magic bytes (it is XML text). */
 const SVG_TYPE = 'image/svg+xml';
 
+/** How many first bytes are read as text to find the start of an SVG. */
+const SVG_SCAN_BYTES = 4096;
+
+/** The `<svg` element: its name ends with a space, `>` or `/`. */
+const SVG_ELEMENT = /^<svg[\s>/]/i;
+
+/** A doctype that names SVG: `<!DOCTYPE svg ...>`. */
+const SVG_DOCTYPE = /^<!doctype\s+svg[\s>[]/i;
+
 /**
- * The start of an SVG: an optional byte order mark, XML declaration, comments and doctype, then the
- * `<svg` element.
+ * Other names of the types `mediaType` gives (`file-type`, the table of `@leyyo/file`), as browsers
+ * and clients declare them.
  */
-const SVG_START =
-  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
+const ALIASES: ReadonlyMap<string, string> = new Map([
+  ['image/jpg', 'image/jpeg'],
+  ['image/pjpeg', 'image/jpeg'],
+  ['image/x-png', 'image/png'],
+  ['image/vnd.microsoft.icon', 'image/x-icon'],
+  ['audio/mp3', 'audio/mpeg'],
+  ['audio/x-mp3', 'audio/mpeg'],
+  ['audio/mpeg3', 'audio/mpeg'],
+  ['audio/x-wav', 'audio/wav'],
+  ['audio/wave', 'audio/wav'],
+  ['audio/vnd.wave', 'audio/wav'],
+  ['audio/x-m4a', 'audio/mp4'],
+  ['text/xml', 'application/xml'],
+  ['application/x-zip-compressed', 'application/zip'],
+  ['application/x-zip', 'application/zip'],
+  ['application/x-gzip', 'application/gzip'],
+  ['application/x-rar-compressed', 'application/vnd.rar'],
+  ['application/javascript', 'text/javascript'],
+  ['application/x-javascript', 'text/javascript'],
+  ['application/ecmascript', 'text/javascript'],
+  ['text/ecmascript', 'text/javascript'],
+]);
+
+/**
+ * The types a browser runs or renders with scripts: never stored on a client's word alone, only
+ * when the content shows the type (an SVG from its start).
+ */
+const ACTIVE_TYPES: ReadonlySet<string> = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'application/xml',
+  'text/xsl',
+  'text/javascript',
+]);
 
 /** The types `file-type` gives XML text, an SVG among it. */
 const XML_TYPES: ReadonlySet<string> = new Set(['application/xml', 'text/xml']);
@@ -66,8 +109,21 @@ class FileProberImpl implements FileProber {
     if (detected !== undefined && !XML_TYPES.has(detected)) {
       return detected;
     }
-    const start = new TextDecoder().decode(head.subarray(0, 4096));
-    return SVG_START.test(start) ? SVG_TYPE : (detected ?? UNKNOWN_TYPE);
+    const start = new TextDecoder().decode(head.subarray(0, SVG_SCAN_BYTES));
+    return this._isSvg(start) ? SVG_TYPE : (detected ?? UNKNOWN_TYPE);
+  }
+
+  storedType(declared: string | undefined, detected: string): string {
+    const found = this._canonical(detected);
+    const claimed = declared === undefined ? UNKNOWN_TYPE : this._canonical(declared);
+    if (claimed === UNKNOWN_TYPE || claimed === found) {
+      return found;
+    }
+    // Magic bytes of another type, or none for a type that has them, or a type a browser runs
+    if (found !== UNKNOWN_TYPE || supportedMimeTypes.has(claimed) || ACTIVE_TYPES.has(claimed)) {
+      throw new FileTypeMismatchError({ declared: claimed, detected: found });
+    }
+    return claimed;
   }
 
   imageSize(head: Uint8Array): ImageSize {
@@ -138,6 +194,48 @@ class FileProberImpl implements FileProber {
       }
     }
     return parseInput<T>(input, type);
+  }
+
+  /**
+   * Whether a text starts as an SVG: an optional byte order mark, then processing instructions
+   * (the XML declaration), comments, white space and a doctype naming SVG, in any order, then the
+   * `<svg` element. A scan by positions that never steps back, so its time is linear in the text
+   * (at most `SVG_SCAN_BYTES`), whatever the text holds.
+   */
+  private _isSvg(text: string): boolean {
+    let at = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    for (;;) {
+      while (at < text.length && /\s/.test(text.charAt(at))) {
+        at++;
+      }
+      if (text.startsWith('<?', at)) {
+        const end = text.indexOf('?>', at + 2);
+        if (end < 0) {
+          return false;
+        }
+        at = end + 2;
+      } else if (text.startsWith('<!--', at)) {
+        const end = text.indexOf('-->', at + 4);
+        if (end < 0) {
+          return false;
+        }
+        at = end + 3;
+      } else if (SVG_DOCTYPE.test(text.slice(at, at + 14))) {
+        const end = text.indexOf('>', at);
+        if (end < 0) {
+          return false;
+        }
+        at = end + 1;
+      } else {
+        return SVG_ELEMENT.test(text.slice(at, at + 5));
+      }
+    }
+  }
+
+  /** A media type without its parameters, in lower case, its alias resolved. */
+  private _canonical(mediaType: string): string {
+    const base = (mediaType.split(';', 1)[0] ?? '').trim().toLowerCase();
+    return ALIASES.get(base) ?? base;
   }
 
   /**

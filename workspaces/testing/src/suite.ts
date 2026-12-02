@@ -562,6 +562,60 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
       }
     });
 
+    test('[file-t155] the stored type is the type the content shows; HTML declared as PNG is refused with its upload', async () => {
+      const html = Buffer.from('<html><script>alert(1)</script></html>');
+      const { url } = await create('/files', html.length, {
+        filename: 'a.png',
+        filetype: 'image/png',
+      });
+      const refused = await patch(url, 0, html);
+      assert.equal(refused.status, 422);
+      testMatch.like(await refused.json(), {
+        name: 'leyyo.file.probe.FileTypeMismatchError',
+        params: { declared: 'image/png', detected: 'application/octet-stream' },
+      });
+      assert.equal((await head(url)).status, 404);
+      if (bucket !== undefined) {
+        assert.equal(await bucket.exists(idOf(url)), false);
+      }
+      // A PNG declared as nothing in particular is stored as a PNG
+      const sent = await create('/files', PNG.length, { filetype: 'application/octet-stream' });
+      const done = await patch(sent.url, 0, PNG);
+      assert.equal(done.status, 200);
+      testMatch.like(await done.json(), { mediaType: 'image/png' });
+      if (bucket !== undefined) {
+        testMatch.like(await bucket.stat(idOf(sent.url)), { contentType: 'image/png' });
+        await bucket.delete(idOf(sent.url));
+      }
+      if (!hasParts()) {
+        return;
+      }
+      // Native parts start with the declared type: the completion refuses what contradicts it
+      const bytes = Buffer.concat([html, randomBytes(PART + BIG_CHUNK)]);
+      const big = await create('/big', bytes.length, { filetype: 'text/html' });
+      const last = await sendAll(big.url, bytes, 0, {}, BIG_CHUNK);
+      assert.equal(last.status, 422);
+      assert.equal((await head(big.url)).status, 404);
+      assert.equal(await bucket?.exists(idOf(big.url)), false);
+    }, 60_000);
+
+    test('[file-t156] a repeat of the last chunk by another caller is 404, before and after the completion', async () => {
+      const ada = { 'test-user': 'ada' };
+      const kemal = { 'test-user': 'kemal' };
+      const bytes = randomBytes(CHUNK * 2);
+      const { url } = await create('/files', bytes.length, {}, ada);
+      assert.equal((await patch(url, 0, bytes.subarray(0, CHUNK), ada)).status, 204);
+      const last = bytes.subarray(CHUNK);
+      assert.equal((await patch(url, CHUNK, last, kemal)).status, 404);
+      assert.equal((await patch(url, CHUNK, last, ada)).status, 200);
+      const stranger = await patch(url, CHUNK, last, kemal);
+      assert.equal(stranger.status, 404);
+      assert.equal((await patch(url, CHUNK, last)).status, 404);
+      const repeat = await patch(url, CHUNK, last, ada);
+      assert.equal(repeat.status, 200);
+      testMatch.like(await repeat.json(), { sha256: sha(bytes) });
+    });
+
     test('[file-t13] a termination removes the upload: 204, then 404', async () => {
       const { url } = await create('/files', CHUNK * 2);
       assert.equal((await patch(url, 0, randomBytes(CHUNK))).status, 204);

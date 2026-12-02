@@ -106,6 +106,18 @@ export interface FileProber {
    * @throws {DeveloperError} `leyyo.bucket.ffprobe-missing` when the ffprobe command is not found.
    */
   video(source: string, options?: VideoProbeOptions): Promise<VideoInfo>;
+  /**
+   * The media type a file is stored with, from the type its client declared (`Content-Type` of
+   * the link, `filetype` of tus; parameters and case ignored, common aliases such as `image/jpg`
+   * taken as their type) and the type `mediaType` read from its content:
+   * - the content has magic bytes: their type, which the declared type must name (or the client
+   *   declared none, or `application/octet-stream`);
+   * - it has none: the declared type, unless that type has magic bytes the content lacks (a
+   *   "PNG" that is text) or is one a browser runs (HTML, XHTML, SVG, XML, JavaScript);
+   *   `application/octet-stream` without a declaration.
+   * @throws {FileTypeMismatchError} 422 when the content contradicts the declaration.
+   */
+  storedType(declared: string | undefined, detected: string): string;
   /** The media type and, for an image, its size, as `FileProbe` for the validators of `@leyyo/file-upload`. */
   probe(head: Uint8Array, sizeBytes: number): Promise<FileProbe>;
   /**

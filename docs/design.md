@@ -67,6 +67,18 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   through `fileProber.check` of `@leyyo/file-probe`. Two classes, as `@leyyo/file-upload` shows
   them, since a class-level rule (`@ImageDimensions`) cannot run before the bytes. A failed content
   check removes the file and the upload (422).
+- **Stored type (20-23):** the object of an upload is stored with the type its content shows,
+  `fileProber.storedType(filetype, detected)`: with `as: 'bucket'` the assembler reads the head
+  (512 KiB) before it starts the put and puts with that type; native parts must start with the
+  declared type (`startMultipart` takes it before any byte) and the completion checks it. A
+  declared type the content contradicts is refused in every form (422 `FileTypeMismatchError`,
+  the upload and its object removed), not stored under the detected type with the declaration
+  recorded: one rule for the assembled and the native path, and for `@DirectUpload`, where the
+  type cannot be changed. Before this the object kept the client's `filetype`: an HTML page
+  declared as PNG was served as `text/html` by a content rule that said PNG.
+- **Repeat and ownership (20-50):** a repeat of the last chunk goes through the same lookup as
+  every call (`_find`: route, owner, expiry), before and after the completion; another caller
+  gets 404. Checked against the review, the chunked repeat had no hole; a test keeps it so.
 - **Owner:** the caller who created an upload is the only one who sees it (`owner`, the `sub`
   claim by default); another gets 404, never 403, so an id is not confirmed. Without a caller the
   random address is the capability and the limit per caller counts by the address of the
@@ -185,7 +197,9 @@ video durations) are validators of the input pipeline, in `@leyyo/file-upload`: 
 `@MediaTypeIn`, `@ImageDimensions`; sizes and durations use `@Min` / `@Max` of
 `@leyyo/rule-validator`. Validators of leyyo/core are synchronous and see a value, so what needs
 the bytes is apart, in `@leyyo/file-probe`: the media type from the magic bytes (`file-type`,
-SVG from its start), the image size from the header (`image-size`, chosen over `sharp` for having
+SVG from its start, by a linear scan with a 4096-byte cap since the former expression
+backtracked exponentially on about 300 bytes of comments, 20-10), the stored type
+(`storedType`: the detected type, a declaration it contradicts refused), the image size from the header (`image-size`, chosen over `sharp` for having
 no native library) and the video duration through ffprobe (from the image of the application).
 The probe fills a `FileProbe`; the same validators check it as they check what the client declared
 at the start, so a rule is written once and runs at both stages. The upload flow (sessions,
@@ -382,7 +396,30 @@ large file never passes through a pod.
   as it is (`Content-Type`; `x-goog-content-length-range` on GCS; `x-ms-blob-type` on Azure), read
   from `bucket.tech`. A method of the bucket that gives these headers would keep the knowledge in
   the drivers; until then it is here, in one place.
-- **Completion:** the object is copied under its key and the waiting one deleted, then saved
-  through the hook with `location` and the id as `idempotencyKey`; the content given to `save` is
-  opened only when the service reads it, so a service that takes the location never streams. A
-  completion repeated after the move finds the file under its key and gets the same lookup.
+- **Check and move one version (20-51):** the signed link stays valid while the completion runs,
+  so the object checked and the object moved could differ. The completion copies the sent object
+  first to `{incoming}.{random}.hold`, a key no link can write and no other call shares, runs
+  every check (stat, declared rules, stored type, content rules) on that copy and moves exactly
+  it (`copy(hold, key, { canOverwrite: false })`). A copy is one version of its source on every
+  driver (S3 and its vendors, GCS and Azure copy server side; the file system and SFTP copy the
+  immutable data file the metadata names; the memory bucket the entry), so no driver needs a
+  conditional copy and none is refused. Chosen over an ETag condition on the copy, which
+  `@leyyo/bucket` lacks (`BucketCopyOptions` has only `canOverwrite`) and the file system and SFTP
+  could only approximate; the cost is one more server-side copy. A file already under the key is
+  never replaced: the copy finding one answers as a repeat.
+- **Stored type (20-52):** `fileProber.storedType(info.contentType, detected)` on the copy: the
+  bound type must agree with the content, else 422 `FileTypeMismatchError` and the object is
+  deleted. Refused rather than stored under the detected type: `BucketCopyOptions` cannot change
+  the type of a copy, and rewriting the object through the pod would undo the point of a direct
+  upload. The hook saves the stored type.
+- **Completion:** after the checks a marker `{incoming}.done` is written in the caller's folder,
+  then the copy goes under its key and the sent object is deleted; the file is saved through the
+  hook with `location` and the id as `idempotencyKey`; the content given to `save` is opened only
+  when the service reads it, so a service that takes the location never streams.
+- **Repeat (20-50):** a completion repeated after the move (no sent object) needs the marker in
+  the caller's own folder, then finds the file under its key and gets the same lookup. Before
+  this the repeat read `keyOf(...)` alone, so another caller knowing the id took the file (the
+  default key `files/{id}` holds no owner). Chosen over an HMAC on the id (a secret to set up and
+  rotate) and over the owner in the default key (a custom `keyOf` would stay open). The marker is
+  written before the copy to the key, so a crash between them still lets the repeat succeed; it
+  lives as long as the lifecycle rule of the incoming prefix.

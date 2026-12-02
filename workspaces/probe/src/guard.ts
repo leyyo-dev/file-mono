@@ -2,4 +2,4 @@
 // fails here. @leyyo/core comes first.
 import { packageGuard } from '@leyyo/core';
 
-packageGuard.register('@leyyo/file-probe');
+packageGuard.register('@leyyo/file-probe', import.meta.url);

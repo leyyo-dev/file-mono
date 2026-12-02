@@ -1,5 +1,6 @@
 import './guard.ts';
 
+export { FileTypeMismatchError } from './errors/index.ts';
 export { fileProber } from './file-prober.ts';
 export type {
   ContentScanner,

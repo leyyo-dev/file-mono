@@ -9,7 +9,8 @@ import {
   type HandlerContext,
 } from '@leyyo/core';
 import type { FileLookup } from '@leyyo/file';
-import { fileProber } from '@leyyo/file-probe';
+import type { FileProbe } from '@leyyo/file-upload';
+import { FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
 import {
   HTTP_REQUEST,
   HTTP_RESPONSE,
@@ -167,7 +168,7 @@ class UploadFlow {
     response.setHeader('Tus-Version', TUS_VERSION);
     response.setHeader('Tus-Extension', TUS_EXTENSIONS);
     response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));
-    response.setHeader('Location', `${request.path.replace(/\/+$/, '')}/${record.id}`);
+    response.setHeader('Location', `${this._trimSlashes(request.path)}/${record.id}`);
     response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
     response.setHeader('Upload-Offset', '0');
     if (lengthBytes === 0) {
@@ -202,6 +203,18 @@ class UploadFlow {
     const contentType = chunkAssembler.contentTypeOf(metadata);
     const upload = await bucket.startMultipart(key, { contentType });
     return { key, uploadId: upload.uploadId, partBytes };
+  }
+
+  /**
+   * A path without its trailing slashes; a scan from the end, linear in the path (the expression
+   * `/\/+$/` is quadratic on a long run of slashes not at the end).
+   */
+  private _trimSlashes(path: string): string {
+    let end = path.length;
+    while (end > 0 && path.charCodeAt(end - 1) === 0x2f) {
+      end--;
+    }
+    return path.slice(0, end);
   }
 
   /**
@@ -432,22 +445,23 @@ class UploadFlow {
     // Set when the content broke its rules (a property: the catch below reads it).
     const stage: { isRefused: boolean } = { isRefused: false };
     try {
+      let probe: FileProbe;
+      let checked: unknown;
+      let storedType: string;
       try {
         written = await chunkAssembler.assemble(call, record, fileProber.headBytes);
+        probe = await fileProber.probe(written.head, written.sizeBytes);
+        ({ storedType, checked } = await this._checkContent(call, record, written, probe));
       } catch (e) {
-        // The parts or the chunks of native parts are gone: a retry cannot complete it either.
-        stage.isRefused = e instanceof ChunkedUploadNotFoundError;
+        // The parts or the chunks of native parts are gone, the content contradicts its declared
+        // type or breaks the rules: a retry cannot complete it either.
+        stage.isRefused =
+          e instanceof ChunkedUploadNotFoundError ||
+          e instanceof FileTypeMismatchError ||
+          e instanceof ValidationError;
         throw e;
       }
-      const probe = await fileProber.probe(written.head, written.sizeBytes);
-      let checked: unknown;
-      try {
-        checked = await this._checkContent(call, record, written);
-      } catch (e) {
-        stage.isRefused = e instanceof ValidationError;
-        throw e;
-      }
-      const lookup = await this._save(call, record, written, probe.mediaType);
+      const lookup = await this._save(call, record, written, storedType);
       const file = chunkAssembler.fileOf(call, record, written, {
         probe,
         checked,
@@ -516,17 +530,25 @@ class UploadFlow {
   }
 
   /**
-   * Runs the content rules, when the route has them.
-   * @throws {ValidationError} 422.
+   * The type the file is stored with (`fileProber.storedType` of the declared type and the type
+   * its content shows: native parts started with the declared type, which the content must not
+   * contradict; an assembled object was put with this type already), then the content rules, when
+   * the route has them.
+   * @throws {FileTypeMismatchError} 422, {ValidationError} 422.
    */
   private async _checkContent(
     call: Call,
     record: ChunkedUploadRecord,
     written: Written,
-  ): Promise<unknown> {
+    probe: FileProbe,
+  ): Promise<{ readonly storedType: string; readonly checked: unknown }> {
+    const storedType = fileProber.storedType(
+      chunkAssembler.declaredTypeOf(record.metadata),
+      probe.mediaType,
+    );
     const content = call.route.options.rules?.content;
     if (content === undefined) {
-      return undefined;
+      return { storedType, checked: undefined };
     }
     const name = record.metadata['filename'] ?? record.metadata['name'];
     const source = {
@@ -535,7 +557,10 @@ class UploadFlow {
       ...(name === undefined ? {} : { name }),
       ...chunkAssembler.sourceOf(call, written),
     };
-    return fileProber.check(content, source, call.route.options.probe ?? {});
+    return {
+      storedType,
+      checked: await fileProber.check(content, source, call.route.options.probe ?? {}),
+    };
   }
 }
 

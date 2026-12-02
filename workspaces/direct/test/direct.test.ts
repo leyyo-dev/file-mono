@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test } from 'vitest';
+import { afterEach, beforeEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketFs, type BucketFsOptions } from '@leyyo/bucket-fs';
 import { fileHooks, type FileLookup } from '@leyyo/file';
+import { fileProber } from '@leyyo/file-probe';
 import { FileHookMemory } from '@leyyo/file/testing';
 import {
   DirectUpload,
@@ -164,7 +165,10 @@ describe('@DirectUpload', () => {
     });
     const bucket = buckets.get('uploads');
     assert.deepEqual(Buffer.from(await bucket.read(`files/${id}`)), PNG);
-    assert.equal((await bucket.list({ prefix: 'incoming/' })).items.length, 0);
+    // Only the marker of the move stays, for a repeat; the lifecycle rule of the prefix removes it.
+    const left = (await bucket.list({ prefix: 'incoming/' })).items.map((i) => i.key);
+    assert.equal(left.length, 1);
+    assert.ok(left[0]?.endsWith(`/${id}.done`));
   });
 
   test('[file-t99] refuses a declaration that is malformed, too large or against the rules, before a link', async () => {
@@ -220,6 +224,75 @@ describe('@DirectUpload', () => {
     assert.deepEqual(await done.json(), { key: `plain/${id}` });
     assert.equal(seen.file?.lookup, undefined);
     assert.equal(seen.file?.owner, undefined);
+  });
+
+  test('[file-t152] refuses an HTML body sent under a link bound to PNG, and stores nothing under the key', async () => {
+    const html = Buffer.from('<html><script>alert(1)</script></html>');
+    const link = (await (
+      await sign('/plain', { name: 'a.png', mediaType: 'image/png', sizeBytes: html.length })
+    ).json()) as DirectUploadLink;
+    await put(link, html);
+    const refused = await complete('/plain', link.uploadId);
+    assert.equal(refused.status, 422);
+    testMatch.like(await refused.json(), {
+      name: 'leyyo.file.probe.FileTypeMismatchError',
+      params: { declared: 'image/png', detected: 'application/octet-stream' },
+    });
+    assert.equal((await buckets.get('uploads').list({})).items.length, 0);
+    assert.equal(seen.file, undefined);
+  });
+
+  test('[file-t153] answers a repeated completion only to the caller whose upload it was', async () => {
+    const link = (await (
+      await sign('', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+    ).json()) as DirectUploadLink;
+    await put(link, PNG);
+    const first = await complete('', link.uploadId);
+    assert.equal(first.status, 200);
+    await first.arrayBuffer();
+    // Another caller knows the id: the object of its key exists, the marker of the move does not
+    const other = await complete('', link.uploadId, 'u2');
+    assert.equal(other.status, 404);
+    await other.arrayBuffer();
+    const again = await complete('', link.uploadId);
+    assert.equal(again.status, 200);
+    await again.arrayBuffer();
+    assert.equal(hook.ids.length, 1);
+    assert.equal(hook.calls.filter((i) => i.op === 'save').length, 2);
+  });
+
+  test('[file-t154] moves the checked bytes, not what the link wrote while the checks ran', async () => {
+    const link = (await (
+      await sign('', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+    ).json()) as DirectUploadLink;
+    await put(link, PNG);
+    // The link is still valid: an HTML body of the same size lands while the content rules run
+    const html = Buffer.from('<html>'.padEnd(PNG.length, ' '));
+    const original = fileProber.check.bind(fileProber);
+    const swapped = { count: 0 };
+    Object.defineProperty(fileProber, 'check', {
+      configurable: true,
+      value: async (...args: Parameters<typeof fileProber.check>): Promise<unknown> => {
+        await put(link, html);
+        swapped.count++;
+        return original(...args);
+      },
+    });
+    onTestFinished(() => {
+      delete (fileProber as { check?: unknown }).check;
+    });
+    const done = await complete('', link.uploadId);
+    assert.equal(done.status, 200);
+    await done.arrayBuffer();
+    assert.equal(swapped.count, 1);
+    const id = link.uploadId.split('.')[0] ?? '';
+    const bucket = buckets.get('uploads');
+    assert.deepEqual(Buffer.from(await bucket.read(`files/${id}`)), PNG);
+    testMatch.like(await bucket.stat(`files/${id}`), { contentType: 'image/png' });
+    // Neither the swapped object nor the checked copy stays
+    const left = (await bucket.list({ prefix: 'incoming/' })).items.map((i) => i.key);
+    assert.deepEqual(left.length, 1);
+    assert.ok(left[0]?.endsWith('.done'));
   });
 
   test('[file-t103] stops the start when a route uploads to a bucket that signs no links', async () => {

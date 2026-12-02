@@ -140,7 +140,8 @@ the memory bucket) and a file larger than one part, the chunks go to the bucket'
 while they arrive, so the file is never copied a second time at the end:
 
 - The creation (`POST`) starts the multipart upload under the key of `keyOf` (the upload's id by
-  default) with the declared `filetype`, and keeps its key, upload id and part size with the
+  default) with the declared `filetype` (the completion refuses content that contradicts it, see
+  "The stored type"), and keeps its key, upload id and part size with the
   upload (`multipart` of the record).
 - The chunks gather in the store until a part is full; every full part goes to `putPart`, is kept
   in the store (`keepPart`) and the chunks it covers are dropped. The store holds about one part of
@@ -288,10 +289,25 @@ ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('mai
   wait of a completion is bounded by `completionLeaseMs`; a `PATCH` never hangs.
 - A chunk is read from the request's `rawBody` first, else its body as bytes or text.
 
+## The stored type
+
+The type a file is stored with is the type its content shows, never the client's word alone
+(`fileProber.storedType` of `@leyyo/file-probe`). With `as: 'bucket'` the first 512 KiB are read
+before the put starts, so the object is put with the detected type (a PNG declared as
+`application/octet-stream` is stored as `image/png`); native parts start with the declared type,
+checked at the completion. A declared type (`filetype`, else `type`) that the content contradicts
+is refused in every form: 422 `FileTypeMismatchError`, and the upload and its object are removed
+(an HTML page declared as `image/png`, a "PNG" without PNG bytes, `text/html` that nothing
+confirms). The file hook saves the stored type; `file.mediaType` stays the detected type.
+
+A repeat of the last chunk, before or after the completion, finds the upload as every call does:
+another caller than its owner gets 404.
+
 The errors are `ChunkedUploadNotFoundError`, `UploadOffsetMismatchError`, `UploadOffsetInvalidError`,
 `ChunkedUploadBusyError`, `ChunkTooLargeError`, `ChunkedUploadTooLargeError`, `ChunkPastLengthError`,
 `ChunkMediaTypeError`, `TusVersionUnsupportedError`, `UploadLengthInvalidError`,
-`UploadMetadataInvalidError` and `ChunkedUploadLimitError`, with their texts in
+`UploadMetadataInvalidError` and `ChunkedUploadLimitError` (and `FileTypeMismatchError` of
+`@leyyo/file-probe`), with their texts in
 `src/assets/i18n/en.json`.
 
 ## For the browser

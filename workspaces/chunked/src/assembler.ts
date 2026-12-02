@@ -7,6 +7,7 @@ import { PassThrough, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
 import type { FileLookup } from '@leyyo/file';
+import { fileProber } from '@leyyo/file-probe';
 import type { FileProbe } from '@leyyo/file-upload';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
@@ -86,9 +87,17 @@ class ChunkAssembler {
     return target.keyOf === undefined ? upload.id : target.keyOf(upload);
   }
 
-  /** The media type of the object of an upload: its declared `filetype`. */
+  /** The media type the client declared: `filetype` of the metadata, else `type`. */
+  declaredTypeOf(metadata: Readonly<Record<string, string>>): string | undefined {
+    return metadata['filetype'] ?? metadata['type'];
+  }
+
+  /**
+   * The media type a multipart upload starts with, before any byte is there: the declared one.
+   * The completion checks it against the content (`fileProber.storedType`) and refuses a mismatch.
+   */
   contentTypeOf(metadata: Readonly<Record<string, string>>): string {
-    return metadata['filetype'] ?? UNKNOWN_TYPE;
+    return this.declaredTypeOf(metadata) ?? UNKNOWN_TYPE;
   }
 
   /** The whole content and a location for ffprobe, by the form of the file. */
@@ -238,7 +247,32 @@ class ChunkAssembler {
     }
   }
 
-  /** Streams the chunks into the target bucket under the key of the route. */
+  /**
+   * Reads chunks until the head is full or they end: the chunks read, and the next result of the
+   * iterator, not yet kept.
+   */
+  private async _readHead(
+    iterator: AsyncIterator<Uint8Array>,
+    head: HeadKeeper,
+  ): Promise<{ readonly early: Uint8Array[]; readonly next: IteratorResult<Uint8Array> }> {
+    const early: Uint8Array[] = [];
+    let next = await iterator.next();
+    while (next.done !== true && !head.isFull) {
+      head.add(next.value);
+      early.push(next.value);
+      next = await iterator.next();
+    }
+    return { early, next };
+  }
+
+  /**
+   * Streams the chunks into the target bucket under the key of the route, with the type the
+   * content shows: the first `headBytes` are read before the put starts, so the object is stored
+   * with `fileProber.storedType` of the declared type and the type of its magic bytes, never with
+   * the declaration alone.
+   * @throws {FileTypeMismatchError} 422 when the content contradicts the declared type; nothing
+   * is put then.
+   */
   private async _toBucket(
     target: AssemblyTarget,
     record: ChunkedUploadRecord,
@@ -251,8 +285,25 @@ class ChunkAssembler {
       metadata: record.metadata,
       owner: record.owner,
     });
+    const iterator = chunks[Symbol.asyncIterator]();
+    const { early, next } = await this._readHead(iterator, head);
+    let contentType: string;
+    try {
+      contentType = fileProber.storedType(
+        this.declaredTypeOf(record.metadata),
+        await fileProber.mediaType(head.bytes),
+      );
+    } catch (e) {
+      await iterator.return?.();
+      throw e;
+    }
+    const all = async function* rest(): AsyncGenerator<Uint8Array> {
+      yield* early;
+      for (let item = next; item.done !== true; item = await iterator.next()) {
+        yield item.value;
+      }
+    };
     const body = new PassThrough();
-    const contentType = this.contentTypeOf(record.metadata);
     const putting = bucket.put(key, body, { contentType });
     // A failed put ends the loop below at its next write.
     putting.catch(() => {
@@ -260,8 +311,8 @@ class ChunkAssembler {
     });
     let sizeBytes = 0;
     try {
-      for await (const chunk of chunks) {
-        head.add(chunk);
+      // The head is full or the chunks ended: what follows needs no keeping.
+      for await (const chunk of all()) {
         sizeBytes += chunk.length;
         if (!body.write(chunk) && !(await this._drained(body, target))) {
           // The put stopped reading (it failed, or never started): its error is the answer.
@@ -272,6 +323,7 @@ class ChunkAssembler {
       await putting;
     } catch (e) {
       body.destroy();
+      await iterator.return?.();
       await putting.catch(() => undefined);
       await bucket.delete(key).catch(() => undefined);
       throw BaseError.cast(e);
@@ -297,6 +349,11 @@ class HeadKeeper {
       this._parts.push(part);
       this._size += part.length;
     }
+  }
+
+  /** Whether no more bytes are kept. */
+  get isFull(): boolean {
+    return this._size >= this._limit;
   }
 
   /** The bytes kept. */

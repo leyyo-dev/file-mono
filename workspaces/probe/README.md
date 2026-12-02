@@ -46,12 +46,13 @@ parseInput(probe, AvatarContent); // the validators of @leyyo/file-upload
 const video = await fileProber.video(shortLivedLink, { ffprobePath: '/usr/bin/ffprobe' });
 ```
 
-| Call              | Gives                                                                                                                |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `mediaType(head)` | the type from the magic bytes (`file-type`); an SVG, which has none, from its start; else `application/octet-stream` |
-| `imageSize(head)` | `{ width, height }` from the header (`image-size`, no native library); `{}` for other content                        |
-| `probe(head, n)`  | the media type and, for an image, its size                                                                           |
-| `video(source)`   | `{ durationSeconds, width, height }` from ffprobe, read from a path or an address; `{}` when it cannot read it       |
+| Call                             | Gives                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `mediaType(head)`                | the type from the magic bytes (`file-type`); an SVG, which has none, from its start; else `application/octet-stream` |
+| `imageSize(head)`                | `{ width, height }` from the header (`image-size`, no native library); `{}` for other content                        |
+| `probe(head, n)`                 | the media type and, for an image, its size                                                                           |
+| `storedType(declared, detected)` | the type a file is stored with; `FileTypeMismatchError` (422) when the content contradicts the declared type         |
+| `video(source)`                  | `{ durationSeconds, width, height }` from ffprobe, read from a path or an address; `{}` when it cannot read it       |
 
 ## Checking a file against a class
 
@@ -103,6 +104,18 @@ version? }`) with `scanObject`: for a scanning service of a cloud (`@leyyo/scann
 
 - The type is never taken from the name or the declared type: a `.png` that is an HTML page is
   `application/octet-stream` or what its bytes say, and `@MediaTypeIn` refuses it.
+- The stored type (`storedType`, used by `@leyyo/file-chunked` and `@leyyo/file-direct`): when the
+  content has magic bytes, their type, which the declared type must name (aliases such as
+  `image/jpg` and `audio/mp3` count as their type; no declaration and `application/octet-stream`
+  accept anything); when it has none, the declared type, unless that type has magic bytes the
+  content lacks (a "PNG" that is text) or is one a browser runs (HTML, XHTML, SVG, XML, XSL,
+  JavaScript). Anything else is refused with `FileTypeMismatchError` (422, `{ declared, detected }`):
+  a mismatch is never stored, and never stored under the detected type either, so what the
+  client named is always what the bucket holds.
+- The start of an SVG is found by a scan that never steps back (the byte order mark, processing
+  instructions, comments, white space and an SVG doctype, then `<svg`), over at most the first
+  4096 bytes: linear in its input, whatever the file holds (the former regular expression
+  backtracked exponentially on about 300 bytes of empty comments).
 - ffprobe is not installed by the package: the image of the application brings it. A missing
   command is the developer error `leyyo.bucket.ffprobe-missing`; the source (which may be a
   signed address) is never put into an error or a log.

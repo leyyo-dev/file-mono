@@ -1,0 +1,5 @@
+{
+  "leyyo.file.probe.error": {
+    "FileTypeMismatchError": "The content of the file is {{detected}}, not {{declared}}"
+  }
+}

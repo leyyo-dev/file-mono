@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { DeveloperError, Field, ValidationError } from '@leyyo/core';
 import { MediaTypeIn } from '@leyyo/file-upload';
 import { Max } from '@leyyo/rule-validator';
-import { fileProber } from '@leyyo/file-probe';
+import { FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
 import { IsVirusFree, scanners } from '@leyyo/scanner';
 import { EICAR, ScannerMemory } from '@leyyo/scanner/testing';
+import { testMatch } from '@leyyo/core/testing';
 
 /** A PNG of 1 × 1 pixels. */
 const PNG = Buffer.from(
@@ -39,6 +40,71 @@ describe('fileProber', () => {
       await fileProber.mediaType(Buffer.from('<?xml version="1.0"?><a/>')),
       'application/xml',
     );
+  });
+
+  test('[file-t149] reads the start of an SVG in linear time: crafted comments and doctypes finish in milliseconds', async () => {
+    // About 300 bytes that took the former expression seconds (it doubled per two comments)
+    const crafted = `${'<!---->'.repeat(44)}x`;
+    const long = `<?xml version="1.0"?>${'<!-- a -->\n'.repeat(400)}`.slice(0, 4090);
+    for (const text of [crafted, `${crafted}<svg>`, long, '<!--'.repeat(1000), ' '.repeat(5000)]) {
+      const started = performance.now();
+      await fileProber.mediaType(Buffer.from(text));
+      assert.ok(
+        performance.now() - started < 50,
+        `${String(text.length)} characters took too long`,
+      );
+    }
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const prolog = '\uFEFF<?xml version="1.0"?><?xml-stylesheet href="a.css"?><!-- a --> ';
+    assert.equal(
+      await fileProber.mediaType(
+        Buffer.from(`${prolog}<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN">${svg}`),
+      ),
+      'image/svg+xml',
+    );
+    assert.equal(
+      await fileProber.mediaType(Buffer.from(`<!DOCTYPE html><svg></svg>`)),
+      'application/octet-stream',
+    );
+    assert.equal(
+      await fileProber.mediaType(Buffer.from('<!-- open <svg>')),
+      'application/octet-stream',
+    );
+    assert.equal(await fileProber.mediaType(Buffer.from('<svgx/>')), 'application/octet-stream');
+  });
+
+  test('[file-t150] the stored type is the detected type; a declaration the content contradicts is refused', () => {
+    // The content shows its type: it is stored, and the declaration must name it
+    assert.equal(fileProber.storedType('image/png', 'image/png'), 'image/png');
+    assert.equal(fileProber.storedType('IMAGE/JPG; q=1', 'image/jpeg'), 'image/jpeg');
+    assert.equal(fileProber.storedType(undefined, 'image/png'), 'image/png');
+    assert.equal(fileProber.storedType('application/octet-stream', 'image/png'), 'image/png');
+    assert.equal(fileProber.storedType('text/xml', 'application/xml'), 'application/xml');
+    assert.equal(fileProber.storedType('image/svg+xml', 'image/svg+xml'), 'image/svg+xml');
+    // The content shows nothing: an inert declaration stands
+    assert.equal(fileProber.storedType('text/csv', 'application/octet-stream'), 'text/csv');
+    assert.equal(
+      fileProber.storedType(undefined, 'application/octet-stream'),
+      'application/octet-stream',
+    );
+    const refused = (declared: string, detected: string): void => {
+      assert.throws(
+        () => fileProber.storedType(declared, detected),
+        (e: unknown) => {
+          assert.ok(e instanceof FileTypeMismatchError);
+          testMatch.like(e, { params: { $status: 422, declared, detected } });
+          return true;
+        },
+      );
+    };
+    refused('image/png', 'image/jpeg');
+    refused('text/html', 'image/png');
+    // A type with magic bytes the content lacks: HTML declared as PNG
+    refused('image/png', 'application/octet-stream');
+    // A type a browser runs, which nothing confirms
+    refused('text/html', 'application/octet-stream');
+    refused('image/svg+xml', 'application/octet-stream');
+    refused('application/xhtml+xml', 'application/octet-stream');
   });
 
   test('[bucket-t250] reads the size of an image from its header; nothing from other content', () => {
