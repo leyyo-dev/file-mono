@@ -133,7 +133,7 @@ class UploadFlow {
     }
     const metadata = tusHeaders.metadata(request.headers['upload-metadata']);
     this._checkDeclared(route, metadata.values, lengthBytes);
-    const nowMs = Date.now();
+    const nowMs = await uploader.now();
     const callerKey = call.owner ?? this._peerKey(call);
     const { maxActivePerCaller } = uploader.settings;
     if ((await uploader.store.countActive(callerKey, nowMs)) >= maxActivePerCaller) {
@@ -272,7 +272,10 @@ class UploadFlow {
   /** `DELETE`: removes the upload and its chunks; 204. */
   private async _terminate(call: Call): Promise<unknown> {
     const record = await this._find(call);
-    if (record.state === 'completing' && (record.claimedUntilMs ?? 0) > Date.now()) {
+    if (
+      record.state === 'completing' &&
+      (record.claimedUntilMs ?? 0) > (await call.uploader.now())
+    ) {
       throw new ChunkedUploadBusyError();
     }
     await call.uploader.store.remove(record.id);
@@ -314,7 +317,7 @@ class UploadFlow {
         ? this._complete(call, record)
         : this._accepted(call, record);
     }
-    const expiresAtMs = Date.now() + uploader.settings.expiresInMs;
+    const expiresAtMs = (await uploader.now()) + uploader.settings.expiresInMs;
     const isAppended = await uploader.store.append(record.id, {
       startBytes: offset,
       bytes,
@@ -417,7 +420,7 @@ class UploadFlow {
     ) {
       throw new ChunkedUploadNotFoundError();
     }
-    if (record.expiresAtMs <= Date.now()) {
+    if (record.expiresAtMs <= (await uploader.now())) {
       await uploader.store.remove(id);
       await partCutter.discard(uploader, record);
       await uploadEvents.emit(uploader, 'expired', { uploader: uploader.name, ids: [id] });
@@ -434,7 +437,7 @@ class UploadFlow {
    */
   private async _complete(call: Call, record: ChunkedUploadRecord): Promise<unknown> {
     const { uploader } = call;
-    const nowMs = Date.now();
+    const nowMs = await uploader.now();
     if (
       !(await uploader.store.claim(record.id, nowMs, nowMs + uploader.settings.completionLeaseMs))
     ) {
@@ -474,7 +477,11 @@ class UploadFlow {
       const status = result === undefined ? 204 : 200;
       const headers = { 'Upload-Offset': String(record.lengthBytes) };
       const kept = answerKeeper.keep(call, { status, headers }, result);
-      await uploader.store.finish(record.id, Date.now() + uploader.settings.doneKeepMs, kept);
+      await uploader.store.finish(
+        record.id,
+        (await uploader.now()) + uploader.settings.doneKeepMs,
+        kept,
+      );
       isDone = true;
       await uploadEvents.emit(uploader, 'completed', uploadEvents.completedOf(record, file));
       call.response.setStatus(status);

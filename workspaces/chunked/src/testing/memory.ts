@@ -39,7 +39,7 @@ class MemoryChunkStore implements ChunkStore {
       throw new DeveloperError(
         'leyyo.file.chunked.memory-full',
         'The memory chunk store keeps at most 10,000 uploads',
-        { fix: 'Use a store of a database (sqlChunkStore) outside tests.' },
+        { fix: 'Use a store of a database (recordsChunkStore) outside tests.' },
       );
     }
     this._entries.set(record.id, { record: { ...record }, chunks: new Map(), parts: new Map() });

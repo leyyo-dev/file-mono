@@ -1,19 +1,20 @@
+import type { StoreValue } from '@leyyo/entity';
 import type {
   ChunkedUploadAnswer,
   ChunkedUploadMultipart,
   ChunkedUploadRecord,
   ChunkedUploadState,
 } from '@leyyo/file-chunked';
-import type { DocumentValue } from '@leyyo/document';
 
 /**
- * An upload record as a document of `chunked_uploads` and back: the fields of the record, the
- * metadata, the kept answer and the multipart upload as JSON text (a metadata name the client
- * chose never becomes a field name of the store).
+ * An upload record as a system record of `leyyo_file_uploads` and back: the fields of the record,
+ * the metadata, the kept answer and the multipart upload as JSON text (a metadata name the client
+ * chose never becomes a field name of the store), with the store's own fields: `lastNonce`, the
+ * last chunk of its chain, and `keptUntilMs`, the TTL of a `done` upload.
  */
-class UploadDocument {
-  /** The document of a record; the metadata and the answer as JSON text, keyed by any name. */
-  valueOf(record: ChunkedUploadRecord): DocumentValue {
+class UploadValue {
+  /** The value of a record; the metadata, the answer and the multipart upload as JSON text. */
+  of(record: ChunkedUploadRecord): StoreValue {
     return {
       id: record.id,
       uploader: record.uploader,
@@ -35,8 +36,8 @@ class UploadDocument {
     };
   }
 
-  /** A record of a document. */
-  recordOf(value: DocumentValue): ChunkedUploadRecord {
+  /** The upload record of a value. */
+  recordOf(value: StoreValue): ChunkedUploadRecord {
     const metadata: Record<string, string> = {};
     const parsed = JSON.parse(this.textOf(value['metadata']) ?? '{}') as Record<string, unknown>;
     for (const [key, text] of Object.entries(parsed)) {
@@ -86,6 +87,16 @@ class UploadDocument {
     };
   }
 
+  /** An optional number of a field. */
+  numberOf(value: unknown): number | undefined {
+    return typeof value === 'number' ? value : undefined;
+  }
+
+  /** An optional text of a field. */
+  textOf(value: unknown): string | undefined {
+    return typeof value === 'string' ? value : undefined;
+  }
+
   /** The kept answer of a field, or `undefined` when there is none or it is not one. */
   private _answerOf(value: unknown): ChunkedUploadAnswer | undefined {
     if (typeof value !== 'string') {
@@ -109,17 +120,7 @@ class UploadDocument {
       ...(typeof parsed.body === 'string' ? { body: parsed.body } : {}),
     };
   }
-
-  /** An optional number of a document field. */
-  numberOf(value: unknown): number | undefined {
-    return typeof value === 'number' ? value : undefined;
-  }
-
-  /** An optional text of a document field. */
-  textOf(value: unknown): string | undefined {
-    return typeof value === 'string' ? value : undefined;
-  }
 }
 
-/** The conversion of upload records to documents and back. */
-export const uploadDocument = new UploadDocument();
+/** The conversion of upload records to system records and back. */
+export const uploadValue = new UploadValue();

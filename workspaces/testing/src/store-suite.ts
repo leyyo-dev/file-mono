@@ -5,7 +5,7 @@ import type { ChunkStore, ChunkedUploadRecord } from '@leyyo/file-chunked';
 
 /** What the store suite runs on: a new store of the case, opened by the suite. */
 export interface ChunkStoreSuiteSetup {
-  /** A new store with its tables or collections made: `() => sqlChunkStore(db, { shouldCreateTables: true })`. */
+  /** A new store with its tables or collections made: `() => recordsChunkStore({ store: 'main', shouldCreateCollections: true })`. */
   readonly store: () => Promise<ChunkStore>;
 }
 

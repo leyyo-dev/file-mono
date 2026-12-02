@@ -33,12 +33,10 @@ Workspaces (each versions on its own):
   (`x-be-component`).
 - `workspaces/testing`: `@leyyo/file-testing`, the shared tests of the stores of chunked uploads
   on Vitest, a dev dependency of tests only (`x-be-component`).
-- `workspaces/chunked-sql`: `@leyyo/file-chunked-sql`, the store of chunked uploads on a SQL
-  connection of `@leyyo/sql`: PostgreSQL, CockroachDB, YugabyteDB, SQLite, MySQL, MariaDB, TiDB,
-  SQL Server and Oracle (`x-be-component`).
-- `workspaces/chunked-document`: `@leyyo/file-chunked-document`, the store of chunked uploads on
-  a document store of `@leyyo/document`: Couchbase, MongoDB, Firestore, Cosmos DB, DynamoDB
-  (`x-be-component`).
+- `workspaces/chunked-records`: `@leyyo/file-chunked-records`, the store of chunked uploads on
+  the system records of `@leyyo/entity-records`, on any entity store: PostgreSQL, MySQL, SQL
+  Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB (`x-be-component`). It
+  replaced `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` on 2026-12-02.
 - `workspaces/download`: `@leyyo/file-download`, `@FileDownload` (a file of the hook or a bucket
   key, streamed with ranges, entity tags and a safe name; several as one zip), `@FileExport` (CSV)
   and the streaming `zipWriter` (`x-be-component`).

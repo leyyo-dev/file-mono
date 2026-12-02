@@ -7,10 +7,13 @@ nothing a CI runs needs it.
 
 ## Dependencies
 
-- `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket`, `@leyyo/sql` and
-  `@leyyo/document` come from
-  the registry; they are peer dependencies of the packages that use them, and dev dependencies
-  for their own tests. The packages of this repository are linked with `"*"`.
+- `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket`, `@leyyo/entity` and
+  `@leyyo/entity-records` come from the registry; they are peer dependencies of the packages that
+  use them, and dev dependencies for their own tests. The packages of this repository are linked
+  with `"*"`.
+- `@leyyo/file-chunked-records` keeps the chunked uploads on the system record layer of
+  leyyo/entity-mono (namespace `file`, tables `leyyo_file_*`); no package here has a SQL or
+  document driver of its own.
 - `@leyyo/file` in `workspaces/base` is the base of the repository (the leyyo `mon.3.11` rule):
   the file hook. `@leyyo/file-types` holds types only, front-end safe (no runtime code, no
   `packageGuard`, neither Node.js nor DOM types), with FQNs under `leyyo.file` recorded in
@@ -52,8 +55,8 @@ from leyyo/bucket-mono, where they were made.
 - Every store of chunked uploads runs `chunkedUploadSuite` of `@leyyo/file-testing`;
   the test file attaches the HTTP server and the uploaders (only the application attaches).
 - Servers of the leyyo catalog run when their keys are set: `SQL_POSTGRES_*` (ly-postgres),
-  `SQL_MYSQL_*` (ly-mysql), `NEWSQL_TIDB_*` (ly-tidb, through `@leyyo/newsql-tidb`), `SQL_MSSQL_*` (ly-mssql) and
-  `SQL_ORACLE_*` (ly-oracle) for the SQL store, `BUCKET_MINIO_*` (ly-minio) for a target bucket.
+  `SQL_MYSQL_*` (ly-mysql), `DOCUMENT_MONGODB_*` (ly-mongo) and `DOCUMENT_COUCHBASE_*`
+  (ly-couchbase) for the records store, `BUCKET_MINIO_*` (ly-minio) for a target bucket.
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
 
 ## Before committing

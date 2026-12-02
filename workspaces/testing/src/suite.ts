@@ -78,7 +78,7 @@ interface Completed {
  * The shared tests of a store of chunked uploads, over real HTTP (`@leyyo/server-node`) with the
  * tus protocol: creation, chunks, resuming, wrong offsets, repeats, the limits, the rules, the
  * owner, termination, expiry and the completion handed to the handler. Run it once per store and
- * target: `chunkedUploadSuite('sqlite', { store: async () => sqlChunkStore(db, { shouldCreateTables: true }) })`.
+ * target: `chunkedUploadSuite('postgres', { server, uploader })`, the uploader on `recordsChunkStore(...)`.
  */
 export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): void {
   describe(`chunked uploads (${label})`, () => {

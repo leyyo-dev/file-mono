@@ -262,14 +262,24 @@ export class ChunkedUploader {
   }
 
   /**
-   * Removes the uploads that expired before `nowMs` (now by default), with their chunks and the
-   * multipart uploads of their native parts; gives how many. The timer runs it; a test calls it
-   * with a time.
+   * The time of the uploads in milliseconds since the epoch: the store's clock when it has one
+   * (`ChunkStore.now`), else the process clock. Expiries, claims and the sweep read it.
    */
-  async sweep(nowMs: number = Date.now()): Promise<number> {
+  async now(): Promise<number> {
+    return this.store.now === undefined ? Date.now() : this.store.now();
+  }
+
+  /**
+   * Removes the uploads that expired before `nowMs` (now by default, `now()`), with their chunks
+   * and the multipart uploads of their native parts, then what the store purges by itself
+   * (`ChunkStore.purge`); gives how many expired uploads it removed. The timer runs it; a test
+   * calls it with a time.
+   */
+  async sweep(nowMs?: number): Promise<number> {
+    const at = nowMs ?? (await this.now());
     const removed: string[] = [];
     for (;;) {
-      const ids = await this.store.expired(nowMs, SWEEP_BATCH);
+      const ids = await this.store.expired(at, SWEEP_BATCH);
       for (const id of ids) {
         const record = await this.store.find(id);
         await this.store.remove(id);
@@ -281,6 +291,7 @@ export class ChunkedUploader {
         break;
       }
     }
+    await this.store.purge?.();
     if (removed.length > 0) {
       log.info('expired uploads removed', { uploader: this.name, removed: removed.length });
       await uploadEvents.emit(this, 'expired', { uploader: this.name, ids: removed });
@@ -426,8 +437,8 @@ export class ChunkedUploaderSetup {
   }
 
   /**
-   * Where the sessions and the chunks live: `sqlChunkStore('main')` of
-   * `@leyyo/file-chunked-sql`, or `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests.
+   * Where the sessions and the chunks live: `recordsChunkStore({ store: 'main' })` of
+   * `@leyyo/file-chunked-records`, or `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests.
    */
   store(store: ChunkStore): this {
     this._once('store', this._store);
@@ -484,7 +495,7 @@ export class ChunkedUploaderSetup {
         {
           name: this._name,
           hint: 'The sessions and the chunks live in a database every pod shares; the next chunk may reach another pod.',
-          fix: `ChunkedUploader.create('${this._name}').store(sqlChunkStore('main')).attach()`,
+          fix: `ChunkedUploader.create('${this._name}').store(recordsChunkStore({ store: 'main' })).attach()`,
         },
       );
     }
@@ -625,7 +636,7 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
         {
           name,
           hint: 'A route of @ChunkedUpload names its uploader (main by default); the application attaches it.',
-          fix: `ChunkedUploader.create('${name}').store(sqlChunkStore('main')).attach()`,
+          fix: `ChunkedUploader.create('${name}').store(recordsChunkStore({ store: 'main' })).attach()`,
         },
       );
     }

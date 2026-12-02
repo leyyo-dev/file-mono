@@ -48,15 +48,19 @@ install the package has none of it.
 import { Field, Output } from '@leyyo/core';
 import { Controller } from '@leyyo/server';
 import { BucketS3 } from '@leyyo/bucket-s3';
-import { SqlPostgres } from '@leyyo/sql-postgres';
+import { PostgresEntityStore } from '@leyyo/entity-postgres';
 import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 import { ChunkedUpload, ChunkedUploader, type ChunkedFile } from '@leyyo/file-chunked';
-import { sqlChunkStore } from '@leyyo/file-chunked-sql';
+import { recordsChunkStore } from '@leyyo/file-chunked-records';
 
-// The application: where the sessions and chunks live, where the files go.
-SqlPostgres.create().configure(SQL_POSTGRES_CONFIG).attach();
+// The application: where the sessions and chunks live (an entity store, any database of
+// @leyyo/entity), where the files go.
+PostgresEntityStore.create().database('main').attach();
 BucketS3.named('frames').configure(BUCKET_S3_FRAMES_CONFIG).attach();
-ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').attach();
+ChunkedUploader.create()
+  .store(recordsChunkStore({ store: 'main' }))
+  .target('frames')
+  .attach();
 
 class FrameStart {
   @Field('string') @IsFileName() name!: string;
@@ -180,10 +184,20 @@ What happens when, with native parts:
 
 ## Writing a store
 
+The store of a database is `recordsChunkStore` of `@leyyo/file-chunked-records`, on the system
+records of any entity store; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
+replaced by it on 2026-12-02 (its README says what happens to their tables). A store of its own
+implements `ChunkStore` and runs the shared suites (see "Testing").
+
+Two optional calls (0.2.7) give the store's clock and its own expiry:
+
+| Call      | What it does                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `now()`   | the store's clock in milliseconds; the uploader reads every time from it (`uploader.now()`: expiries, completion claims, the sweep), else from the process clock   |
+| `purge()` | removes what expired and needs nothing of the uploader (the `done` uploads kept for repeats), by the store's own expiry; the sweep calls it after the expired ones |
+
 **Breaking in 0.2.0, for store authors only.** `ChunkStore` has four new calls, and two calls drop
-more. A store written for 0.1 does not compile against 0.2 until it has them; applications that
-use `sqlChunkStore`, `documentChunkStore` or `memoryChunkStore` only update those packages
-(`@leyyo/file-chunked-sql` 0.1.10 and `@leyyo/file-chunked-document` 0.1.1 or later).
+more. A store written for 0.1 does not compile against 0.2 until it has them.
 
 | Call                     | What it does                                                                                                                                                                                        |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -203,9 +217,9 @@ run it next to `chunkedUploadSuite` (see "Testing").
 `ChunkedUploader.create(name?)` (`main` by default) takes, each once, then `.attach()`:
 
 - `.store(store)`: where the sessions and the chunks live, shared by every pod (the next chunk may
-  reach another one): `sqlChunkStore(...)` of `@leyyo/file-chunked-sql`, `documentChunkStore(...)` of
-  `@leyyo/file-chunked-document`; `memoryChunkStore()` of
-  `@leyyo/file-chunked/testing` in tests only. Never a cache: the chunks must survive.
+  reach another one): `recordsChunkStore(...)` of `@leyyo/file-chunked-records`, on any entity
+  store; `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests only. Never a cache: the
+  chunks must survive.
 - `.target(bucket)`: the bucket the finished files go to, by name, token or object; optional.
 - `.hook(hook)`: the file hook of `@leyyo/file` (an optional peer) the finished files are saved
   through, by name in `fileHooks`, token or object; optional (see "Through a file hook").
@@ -217,7 +231,8 @@ application gets ready: a setup never attached, a route naming a missing uploade
 store's or the server's limit, or `as: 'bucket'` without a target stops the start. Expired uploads
 are swept at the start and every `sweepIntervalMs`, on a loop of `backgroundWork` (`@leyyo/core`);
 a running sweep is deferred work, so the stop of the application waits for it before the store
-closes.
+closes. Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
+the records store does), so every pod judges expiries and completion claims by one clock.
 
 ## Events of an upload
 
@@ -267,7 +282,11 @@ file sends its id (`FileRef`), and its repository claims it (`@FileRelation` of
 
 ```ts
 AcmeFileHook.create().attach(); // the SDK of the file service
-ChunkedUploader.create().store(sqlChunkStore('main')).target('frames').hook('main').attach();
+ChunkedUploader.create()
+  .store(recordsChunkStore({ store: 'main' }))
+  .target('frames')
+  .hook('main')
+  .attach();
 ```
 
 ## What happens when

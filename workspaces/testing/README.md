@@ -49,18 +49,24 @@ npm install --save-dev vitest @leyyo/file-testing
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 
 // The protocol over real HTTP: the test file attaches the server and the uploaders it asks for.
-chunkedUploadSuite('sqlite', {
+chunkedUploadSuite('records store on memory', {
   server,
   uploader: async (name, options) =>
     ChunkedUploader.create(name)
-      .store(sqlChunkStore(await sqlite(), { shouldCreateTables: true }))
+      .store(
+        recordsChunkStore({
+          store: (await memoryEntityStore()).name,
+          shouldCreateCollections: true,
+        }),
+      )
       .options(options)
       .attach(),
 });
 
 // The calls of the store for native parts, on the store alone.
-chunkStoreSuite('sqlite', {
-  store: async () => sqlChunkStore(await sqlite(), { shouldCreateTables: true }),
+chunkStoreSuite('records store on memory', {
+  store: async () =>
+    recordsChunkStore({ store: (await memoryEntityStore()).name, shouldCreateCollections: true }),
 });
 ```
 

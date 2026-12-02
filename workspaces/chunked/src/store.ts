@@ -100,9 +100,9 @@ export interface ChunkWrite {
 
 /**
  * Where the sessions and the chunks of chunked uploads live, shared by every pod: the next chunk
- * of an upload may reach any of them. A database of `@leyyo/sql` (`@leyyo/file-chunked-sql`) or a
- * memory store for tests (`@leyyo/file-chunked/testing`). Every change is atomic, so two calls at
- * once never both win.
+ * of an upload may reach any of them. The system records of any entity store
+ * (`@leyyo/file-chunked-records`) or a memory store for tests (`@leyyo/file-chunked/testing`).
+ * Every change is atomic, so two calls at once never both win.
  */
 export interface ChunkStore {
   /** A name for logs and errors (`sql:main`). */
@@ -164,4 +164,15 @@ export interface ChunkStore {
   remove(id: string): Promise<void>;
   /** The ids of at most `limit` uploads that expired before `nowMs`. */
   expired(nowMs: number, limit: number): Promise<readonly string[]>;
+  /**
+   * The store's clock in milliseconds since the epoch, so every pod judges expiry and claims by
+   * one clock; without it the uploader takes the process clock.
+   */
+  now?(): Promise<number>;
+  /**
+   * Removes what expired and needs nothing of the uploader (no multipart upload to give up, no
+   * event): the `done` uploads kept to answer a repeat, by the store's own expiry. The sweep calls
+   * it after the expired uploads; how many went (`-1` when the store does not say).
+   */
+  purge?(): Promise<number>;
 }
