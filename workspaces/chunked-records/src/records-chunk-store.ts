@@ -97,12 +97,13 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
    * @throws {DeveloperError} `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
    */
   async open(): Promise<void> {
-    await this.uploadRecords.start();
-    await this.chunkRecords.start();
-    await this.partRecords.start();
+    // The schema first: the start checks that the collections and their indexes exist.
     if (this._shouldCreateCollections) {
       await this.applySchema();
     }
+    await this.uploadRecords.start();
+    await this.chunkRecords.start();
+    await this.partRecords.start();
   }
 
   planSchema(): Promise<readonly string[]> {
