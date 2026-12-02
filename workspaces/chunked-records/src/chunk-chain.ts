@@ -1,4 +1,5 @@
-import { StoreMissingError, type StoreRecord } from '@leyyo/entity';
+import { StoreMissingError } from '@leyyo/entity';
+import type { SystemRecord } from '@leyyo/entity-records';
 import { uploadValue } from './upload-value.ts';
 
 /** What `chunks` reads of a chunk record first, to find the chain of the winning writes. */
@@ -16,7 +17,7 @@ export interface ChunkLink {
  */
 class ChunkChain {
   /** The links of chunk records read without their bytes, by start; a broken record is left out. */
-  linksOf(found: readonly StoreRecord[]): ChunkLink[] {
+  linksOf(found: readonly Pick<SystemRecord, 'key' | 'value'>[]): ChunkLink[] {
     const links: ChunkLink[] = [];
     for (const { key, value } of found) {
       const nonce = uploadValue.textOf(value['nonce']);

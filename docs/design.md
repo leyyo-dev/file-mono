@@ -159,13 +159,15 @@ repository's own.
 - **One clock.** `ChunkStore.now()` (optional, `@leyyo/file-chunked` 0.2.7) gives the store's
   clock; `uploader.now()` reads it for every expiry, completion claim, keep time and sweep
   (file-t163). Before, each pod used its own clock.
-- **The layer's gaps (todo entity-711).** `countActive` needs a count and `chunks` needs the links
-  without the bytes (`select`); the layer's `find` has neither, so the store reads the entity
-  store's collection there, on the same indexes. The links are sorted in the process: MySQL sorts
-  the whole rows of an `ORDER BY` and runs out of sort memory on chunks of a mebibyte (seen on
-  ly-mysql, 2026-12-02). The two races of the layer are retried here as in scheduler-records:
-  `ensure()` of two pods at once (PostgreSQL's catalog) runs again (file-t162), and an
-  `insertIfAbsent` stopped by a MySQL deadlock reads again.
+- **On the layer only (todo entity-711, 2026-12-02).** `countActive` is the layer's `count` and
+  `chunks` reads the links without the bytes with its `find` and `select` on the index `upload`; a
+  chunk read so is removed without its revision (`remove(key)`). The pages carry no order and the
+  links are sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort
+  memory on chunks of a mebibyte (seen again on ly-mysql with ordered pages, 2026-12-02). An upload
+  of up to 1000 chunk records is one read; a larger one is read a page at a time and checked
+  against the layer's `count`, read again up to three times while they differ. The two races of the database are the layer's too: `ensure()` of two
+  pods at once (PostgreSQL's catalog) runs again (file-t162), and an `insertIfAbsent` stopped by a
+  MySQL deadlock reads again. The store reads the entity store's collection nowhere.
 - **Chunk size.** A chunk is one record as base64: `maxChunkBytes` fits the largest record of the
   entity store's database (64 MiB PostgreSQL, SQL Server and Oracle; 16 MiB MySQL, MongoDB and
   memory; 20 MB Couchbase; 2 MiB Cosmos DB; 1 MiB Firestore; 400 KiB DynamoDB), less 4 KiB, times

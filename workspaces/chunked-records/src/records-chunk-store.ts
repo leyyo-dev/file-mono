@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { ConflictError, DeveloperError } from '@leyyo/core';
 import { StoreMissingError, type StoreValue } from '@leyyo/entity';
-import { RECORD_MAX_LIMIT, RecordCollection, RecordConflictError } from '@leyyo/entity-records';
+import {
+  RECORD_MAX_LIMIT,
+  RecordCollection,
+  RecordConflictError,
+  type SystemRecord,
+} from '@leyyo/entity-records';
 import type {
   ChunkPart,
   ChunkWrite,
@@ -24,6 +29,9 @@ import {
 } from './constants.ts';
 import type { RecordsChunkStore, RecordsChunkStoreOptions } from './types.ts';
 import { uploadValue } from './upload-value.ts';
+
+/** How often the links of a large upload are read while their pages and the count differ. */
+const LINK_TRIES = 3;
 
 /**
  * An upload is a record of `uploads` (keyed by its id), each chunk a record of `chunks` with its
@@ -123,9 +131,11 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     );
   }
 
-  /** Runs `ensure` of each collection, again after a race of pods (`recordSchema.apply`). */
-  applySchema(): Promise<void> {
-    return recordSchema.apply([this.uploadRecords, this.chunkRecords, this.partRecords]);
+  /** Runs `ensure` of each collection; the record layer runs it again after a race of pods. */
+  async applySchema(): Promise<void> {
+    for (const records of [this.uploadRecords, this.chunkRecords, this.partRecords]) {
+      await records.ensure();
+    }
   }
 
   now(): Promise<number> {
@@ -156,20 +166,13 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     return found === undefined ? undefined : uploadValue.recordOf(found.value);
   }
 
-  /**
-   * Counts on the index `caller`. The record layer's `find` gives no count, so this reads the
-   * entity store's collection itself (todo entity-711 of leyyo/common-mono); a `uploading` upload
-   * has no TTL, so none of them is hidden.
-   */
+  /** Counts with the record layer's `count` on the index `caller`. */
   countActive(callerKey: string, nowMs: number): Promise<number> {
-    return this.uploadRecords.collection.count(
-      [
-        { path: 'callerKey', op: 'eq', values: [callerKey] },
-        { path: 'state', op: 'eq', values: ['uploading'] },
-        { path: 'expiresAtMs', op: 'gt', values: [nowMs] },
-      ],
-      { isConsistent: true },
-    );
+    return this.uploadRecords.count([
+      { path: 'callerKey', op: 'eq', values: [callerKey] },
+      { path: 'state', op: 'eq', values: ['uploading'] },
+      { path: 'expiresAtMs', op: 'gt', values: [nowMs] },
+    ]);
   }
 
   async append(id: string, write: ChunkWrite): Promise<boolean> {
@@ -358,18 +361,37 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 
   /**
    * The links of every chunk record of an upload, its losers' included, by start, without the
-   * bytes. The record layer's `find` reads whole records, so this reads the entity store's
-   * collection itself with `select` (todo entity-711 of leyyo/common-mono); chunks have no TTL.
-   * The links are sorted here, not by the database: MySQL sorts the whole rows of an `ORDER BY`
-   * and runs out of sort memory on chunks of a mebibyte.
+   * bytes: the layer's `find` with `select` on the index `upload`; chunks have no TTL. The pages
+   * carry no order: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort memory on
+   * chunks of a mebibyte (seen on ly-mysql, 2026-12-02), so the links are sorted here. An upload
+   * of up to `RECORD_MAX_LIMIT` chunk records is one read; a larger one is read a page at a time
+   * and checked against the layer's `count`, read again up to `LINK_TRIES` times while they differ (a
+   * page without an order may come in another order); a chain that stays incomplete fails in
+   * `chunkChain.of` as a missing chunk.
    */
   private async _linksOf(id: string): Promise<ChunkLink[]> {
-    const found = await this.chunkRecords.collection.find({
-      where: [{ path: 'uploadId', op: 'eq', values: [id] }],
-      select: ['startBytes', 'sizeBytes', 'nonce', 'prevNonce'],
-      isConsistent: true,
-    });
-    return chunkChain.linksOf(found);
+    const where = [{ path: 'uploadId', op: 'eq' as const, values: [id] }];
+    const select = ['startBytes', 'sizeBytes', 'nonce', 'prevNonce'];
+    let found = new Map<string, SystemRecord>();
+    for (let attempt = 1; attempt <= LINK_TRIES; attempt++) {
+      found = new Map();
+      for (let offset = 0; ; offset += RECORD_MAX_LIMIT) {
+        const page = await this.chunkRecords.find({
+          where,
+          select,
+          limit: RECORD_MAX_LIMIT,
+          offset,
+        });
+        page.forEach((r) => found.set(r.key, r));
+        if (page.length < RECORD_MAX_LIMIT) {
+          break;
+        }
+      }
+      if (found.size < RECORD_MAX_LIMIT || found.size === (await this.chunkRecords.count(where))) {
+        break;
+      }
+    }
+    return chunkChain.linksOf([...found.values()]);
   }
 
   /** Removes every chunk record of an upload; one that is gone already is fine. */

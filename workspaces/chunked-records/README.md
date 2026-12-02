@@ -123,11 +123,12 @@ part is `{ uploadId, partNumber, etag, sizeBytes, endBytes }`.
   chunks and parts (file-t14, file-t142, file-t160).
 - **No transaction.** Every write is an insert of an absent key or a write at the revision read; a
   conflict of the database between two inserts of one key (MySQL may stop one as a deadlock) reads
-  again.
-- **The layer's gaps.** The record layer's `find` gives no count and reads whole records, so
-  `countActive` counts on the entity store's collection and the links of the chunks are read from
-  it with `select` (todo entity-711 of leyyo/common-mono). The links are sorted in the process:
-  MySQL sorts the whole rows of an `ORDER BY` and runs out of sort memory on chunks of a mebibyte.
+  again, in the record layer.
+- **On the layer only.** `countActive` is the record layer's `count`; the links of the chunks are
+  read with its `find` and `select` (without the bytes), and a chunk read so is removed without its
+  revision. The links are sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and
+  runs out of sort memory on chunks of a mebibyte. An upload of more than 1000 chunk records is
+  read a page at a time and checked against the layer's `count`.
 
 ## Chunk size
 
@@ -204,8 +205,8 @@ entity store that is not attached stops `open` with `leyyo.entity.store.not-foun
 
 The shared suites of `@leyyo/file-testing` (`chunkedUploadSuite` over HTTP, with and without a
 bucket of multipart uploads, and `chunkStoreSuite`) and the tests of this package (file-t158 to
-file-t163) run on the memory entity store always, and on PostgreSQL, MySQL, MongoDB and Couchbase
-when their keys are set (`SQL_POSTGRES_*`, `SQL_MYSQL_*`, `DOCUMENT_MONGODB_*`,
+file-t163) run on the memory entity store always, and on PostgreSQL, MySQL, SQL Server, Oracle, MongoDB and Couchbase
+when their keys are set (`SQL_POSTGRES_*`, `SQL_MYSQL_*`, `SQL_MSSQL_*`, `SQL_ORACLE_*` (Oracle with `SQL_ORACLE_USER=system`, which makes a user per run), `DOCUMENT_MONGODB_*`,
 `DOCUMENT_COUCHBASE_*`; the `ly-*` containers of leyyo/docker-compose). Each server run makes a
-place of its own (a schema, a database, a scope) and removes it at the end. SQL Server, Oracle,
-Cosmos DB, Firestore and DynamoDB are not run yet (todo entity-712 of leyyo/common-mono).
+place of its own (a schema, a database, a scope) and removes it at the end. Cosmos DB, Firestore and DynamoDB are not run yet
+(todo entity-746 of leyyo/common-mono).

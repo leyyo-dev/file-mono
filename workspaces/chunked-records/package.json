@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-records",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "The store of chunked uploads on the system records of @leyyo/entity-records: uploads, their chunks and their kept parts in three collections of any entity store (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB)",
   "keywords": [
     "leyyo",
@@ -57,24 +57,26 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/entity": "^2.0.63",
-    "@leyyo/entity-records": "^2.0.1",
+    "@leyyo/entity-records": "^2.0.6",
     "@leyyo/file-chunked": "^0.2.7"
   },
   "devDependencies": {
     "@leyyo/bucket": "^2.0.37",
     "@leyyo/common-http": "^2.0.57",
-    "@leyyo/core": "^2.0.141",
+    "@leyyo/core": "^2.0.144",
     "@leyyo/document": "^2.0.33",
     "@leyyo/document-couchbase": "^2.0.16",
     "@leyyo/document-mongodb": "^2.0.18",
     "@leyyo/entity": "^2.0.63",
     "@leyyo/entity-couchbase": "^2.0.25",
     "@leyyo/entity-mongodb": "^2.0.25",
+    "@leyyo/entity-mssql": "^2.0.27",
     "@leyyo/entity-mysql": "^2.0.24",
+    "@leyyo/entity-oracle": "^2.0.27",
     "@leyyo/entity-postgres": "^2.0.24",
-    "@leyyo/entity-records": "^2.0.1",
+    "@leyyo/entity-records": "^2.0.6",
     "@leyyo/file-chunked": "*",
     "@leyyo/file-probe": "*",
     "@leyyo/file-testing": "*",
@@ -82,7 +84,9 @@
     "@leyyo/server": "^2.0.42",
     "@leyyo/server-node": "^2.0.14",
     "@leyyo/sql": "^2.0.34",
+    "@leyyo/sql-mssql": "^2.0.22",
     "@leyyo/sql-mysql": "^2.0.21",
+    "@leyyo/sql-oracle": "^2.0.24",
     "@leyyo/sql-postgres": "^2.0.24",
     "@leyyo/test": "^2.0.33"
   }

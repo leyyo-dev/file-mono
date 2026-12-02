@@ -1,5 +1,5 @@
 import { ConflictError } from '@leyyo/core';
-import { StoreMissingError, type StoreValue } from '@leyyo/entity';
+import type { StoreValue } from '@leyyo/entity';
 import {
   RecordConflictError,
   type RecordCollection,
@@ -73,20 +73,11 @@ class RecordWrites {
   }
 
   /**
-   * `insertIfAbsent`, read again after a conflict of the database between two inserts of one key
-   * (MySQL may stop one of them as a deadlock), up to five times.
-   * @throws {ConflictError} When the inserts kept meeting.
+   * `insertIfAbsent` of the record layer, which reads again after a conflict of the database
+   * between two inserts of one key (MySQL may stop one as a deadlock).
    */
-  async insert(records: RecordCollection, key: string, value: StoreValue): Promise<RecordInsert> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await records.insertIfAbsent(key, value);
-      } catch (e) {
-        if (!(e instanceof ConflictError) || attempt >= TRIES) {
-          throw e;
-        }
-      }
-    }
+  insert(records: RecordCollection, key: string, value: StoreValue): Promise<RecordInsert> {
+    return records.insertIfAbsent(key, value);
   }
 
   /**
@@ -98,13 +89,12 @@ class RecordWrites {
     record: Pick<SystemRecord, 'key'> & Partial<Pick<SystemRecord, 'revision'>>,
   ): Promise<void> {
     try {
-      if (record.revision === undefined || record.revision === '') {
-        await records.collection.remove(record.key);
-      } else {
-        await records.remove(record.key, record.revision);
-      }
+      await records.remove(
+        record.key,
+        record.revision === undefined || record.revision === '' ? undefined : record.revision,
+      );
     } catch (e) {
-      if (!(e instanceof ConflictError || e instanceof StoreMissingError)) {
+      if (!(e instanceof ConflictError)) {
         throw e;
       }
     }
