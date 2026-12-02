@@ -212,9 +212,18 @@ only then). The validator stays synchronous: it checks the result `check` put in
 fails when there is none, so skipping `check` never lets a file through unscanned.
 
 The packages moved here from leyyo/bucket-mono (`@leyyo/bucket-upload`, `@leyyo/bucket-probe`) on
-2026-11-26: they need no storage, and the flow that uses them lives here. Their validator FQNs,
-text root (`leyyo.bucket.error`) and developer error keys (`leyyo.bucket.ffprobe-missing`, ...)
-keep their names, and their tests their `bucket-t…` ids.
+2026-11-26: they need no storage, and the flow that uses them lives here. Their tests keep their
+`bucket-t…` ids. Their names were kept at first and moved to this repository's namespace on
+2026-12-02, while the packages are 0.x: the validators are `leyyo.file.upload.IsFileName`,
+`leyyo.file.upload.MediaTypeIn` and `leyyo.file.upload.ImageDimensions` (before
+`leyyo.bucket.*`), their text root `leyyo.file.upload.error` (before `leyyo.bucket.error`), and
+the developer error keys of the probe `leyyo.file.probe.ffprobe-missing`, `...probe-content-missing`,
+`...probe-location-missing`, `...scanner-missing` and `...scanner-objects-unsupported` (before
+`leyyo.bucket.*`), under `leyyo.file.probe` like its texts. A consumer sees the new FQN in the
+`rule` of a violation and in the text keys: a front end or an application that overrides the
+texts (`leyyo.bucket.error.MediaTypeIn`) or matches a rule or an error key by its name renames
+it. The `leyyo.bucket.*` names that remain (`leyyo.bucket.not-found`) are errors of
+`@leyyo/bucket` itself.
 
 ## The file hook (2026-11-27)
 

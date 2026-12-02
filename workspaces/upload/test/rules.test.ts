@@ -77,7 +77,7 @@ describe('IsFileName', () => {
         wrongOption(() => IsFileName({ maxLength })),
         {
           code: 'leyyo.rule.invalid-option',
-          rule: 'leyyo.bucket.IsFileName',
+          rule: 'leyyo.file.upload.IsFileName',
           option: 'maxLength',
         },
       );
@@ -161,7 +161,7 @@ describe('MediaTypeIn', () => {
     for (const [make, option] of cases) {
       assert.deepEqual(wrongOption(make), {
         code: 'leyyo.rule.invalid-option',
-        rule: 'leyyo.bucket.MediaTypeIn',
+        rule: 'leyyo.file.upload.MediaTypeIn',
         option,
       });
     }
@@ -296,7 +296,7 @@ describe('ImageDimensions', () => {
     for (const [make, option] of cases) {
       assert.deepEqual(wrongOption(make), {
         code: 'leyyo.rule.invalid-option',
-        rule: 'leyyo.bucket.ImageDimensions',
+        rule: 'leyyo.file.upload.ImageDimensions',
         option,
       });
     }

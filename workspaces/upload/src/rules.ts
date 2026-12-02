@@ -15,9 +15,9 @@ export const RATIO_TOLERANCE = 0.01;
  */
 export const FILE_NAME_PATTERN = '^(?!\\.{1,2}$)[^/\\\\\\u0000-\\u001F\\u007F]+$';
 
-const IS_FILE_NAME = 'leyyo.bucket.IsFileName';
-const MEDIA_TYPE_IN = 'leyyo.bucket.MediaTypeIn';
-const IMAGE_DIMENSIONS = 'leyyo.bucket.ImageDimensions';
+const IS_FILE_NAME = 'leyyo.file.upload.IsFileName';
+const MEDIA_TYPE_IN = 'leyyo.file.upload.MediaTypeIn';
+const IMAGE_DIMENSIONS = 'leyyo.file.upload.ImageDimensions';
 
 /** Whether a text has a control character (C0 or DEL). */
 function hasControl(text: string): boolean {

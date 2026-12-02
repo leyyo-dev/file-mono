@@ -153,7 +153,7 @@ class FileProberImpl implements FileProber {
     } catch (e) {
       // The error holds the source, which may be a signed address: it is never passed on
       if ((e as { code?: unknown }).code === 'ENOENT') {
-        throw new DeveloperError('leyyo.bucket.ffprobe-missing', 'ffprobe was not found', {
+        throw new DeveloperError('leyyo.file.probe.ffprobe-missing', 'ffprobe was not found', {
           command,
         });
       }
@@ -179,7 +179,7 @@ class FileProberImpl implements FileProber {
     if (names.has('durationSeconds') && /^(?:video|audio)\//.test(mediaType)) {
       if (source.location === undefined) {
         throw new DeveloperError(
-          'leyyo.bucket.probe-location-missing',
+          'leyyo.file.probe.probe-location-missing',
           'The class asks for durationSeconds: give the location of the file',
         );
       }
@@ -251,14 +251,14 @@ class FileProberImpl implements FileProber {
     }
     if (object === undefined) {
       throw new DeveloperError(
-        'leyyo.bucket.probe-content-missing',
+        'leyyo.file.probe.probe-content-missing',
         'The class asks for a virus scan: give the content of the file, or the stored object',
       );
     }
     const scanner = options.scanner ?? (await this._defaultScanner());
     if (scanner.scanObject === undefined) {
       throw new DeveloperError(
-        'leyyo.bucket.scanner-objects-unsupported',
+        'leyyo.file.probe.scanner-objects-unsupported',
         'The scanner given has no scanObject: give the content of the file instead',
       );
     }
@@ -276,7 +276,7 @@ class FileProberImpl implements FileProber {
       // not installed: reported below
     }
     throw new DeveloperError(
-      'leyyo.bucket.scanner-missing',
+      'leyyo.file.probe.scanner-missing',
       'The class asks for a virus scan: install @leyyo/scanner and attach a scanner, or give one',
     );
   }

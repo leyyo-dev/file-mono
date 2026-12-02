@@ -109,6 +109,12 @@ own; every one runs the security of the method and its class first.
 
 Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 
+The type of the answer is the method's: `@Output(BikePhotoDto)`, or its return type recorded by
+`leyyo gen` (which reads the routes and the `@Input` that `@ChunkedUpload` adds, so the method
+needs no route decorator of its own). Only the answer of the completion is checked against it; the
+other steps answer with headers and no body and are never checked (`ANSWERS_STEPS_TAG` of
+`@leyyo/core`), so `@Output(BikePhotoDto)` needs no `| undefined`.
+
 ## Options of the route
 
 | Option             | Default                             | What it does                                                                                             |

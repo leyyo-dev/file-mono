@@ -1,5 +1,5 @@
 {
-  "leyyo.bucket.error": {
+  "leyyo.file.upload.error": {
     "IsFileName": "Must be a file name of 1 to {{max}} characters, without / or \\",
     "MediaTypeIn": "Must be one of the media types {{allowed}}",
     "MediaTypeIn#invalid": "Must be a media type",

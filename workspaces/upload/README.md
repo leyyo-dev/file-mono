@@ -82,5 +82,5 @@ class AvatarContent {
 - `FileProbe` is the shape both stages fill: `name`, `mediaType`, `sizeBytes`, `width`, `height`,
   `durationSeconds`.
 
-The texts of the violations are in `src/assets/i18n/en.json` (root `leyyo.bucket.error`, the
+The texts of the violations are in `src/assets/i18n/en.json` (root `leyyo.file.upload.error`, the
 variants as `ImageDimensions#max-width`, ...).

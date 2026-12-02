@@ -6,8 +6,8 @@ const texts = en as Record<string, Record<string, string> | undefined>;
 
 describe('en texts', () => {
   test('[bucket-t247] hold the message and every variant of each validator, and nothing else', () => {
-    assert.deepEqual(Object.keys(texts), ['leyyo.bucket.error']);
-    assert.deepEqual(Object.keys(texts['leyyo.bucket.error'] ?? {}).sort(), [
+    assert.deepEqual(Object.keys(texts), ['leyyo.file.upload.error']);
+    assert.deepEqual(Object.keys(texts['leyyo.file.upload.error'] ?? {}).sort(), [
       'ImageDimensions',
       'ImageDimensions#height',
       'ImageDimensions#max-height',

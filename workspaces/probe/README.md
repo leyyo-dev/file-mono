@@ -85,8 +85,8 @@ const avatar = await fileProber.check<SafeAvatar>(SafeAvatar, {
 
 - `@leyyo/scanner` is an optional peer, loaded only when a class asks for a scan; `options.scanner`
   gives another scanner. A class that asks for something the source cannot give is a developer
-  error, never a file that passes unchecked: `leyyo.bucket.probe-content-missing` (no `content`),
-  `leyyo.bucket.probe-location-missing` (no `location`), `leyyo.bucket.scanner-missing`
+  error, never a file that passes unchecked: `leyyo.file.probe.probe-content-missing` (no `content`),
+  `leyyo.file.probe.probe-location-missing` (no `location`), `leyyo.file.probe.scanner-missing`
   (`@leyyo/scanner` is not installed and no `options.scanner`), and from `@leyyo/scanner` itself
   `leyyo.scanner.none-attached` (installed, but no scanner attached). `@IsVirusFree` also fails a
   missing result.
@@ -94,7 +94,7 @@ const avatar = await fileProber.check<SafeAvatar>(SafeAvatar, {
 version? }`) with `scanObject`: for a scanning service of a cloud (`@leyyo/scanner-aws`,
   `@leyyo/scanner-azure`) that scanned the object in its own storage. `options.scanWait`
   (`{ waitMs, pollMs }`) waits for its verdict; one still `pending` fails `@IsVirusFree`. A scanner
-  given in `options.scanner` without `scanObject` is `leyyo.bucket.scanner-objects-unsupported`.
+  given in `options.scanner` without `scanObject` is `leyyo.file.probe.scanner-objects-unsupported`.
 - `content` is the bytes, a function giving them (`() => bucket.read(key)`), or a function opening
   a stream of them (`() => createReadStream(path)`); a stream is read once, by one scanner.
 - A scan waits for the scanner inside the call: fine for small files; large ones are scanned after
@@ -117,7 +117,7 @@ version? }`) with `scanObject`: for a scanning service of a cloud (`@leyyo/scann
   4096 bytes: linear in its input, whatever the file holds (the former regular expression
   backtracked exponentially on about 300 bytes of empty comments).
 - ffprobe is not installed by the package: the image of the application brings it. A missing
-  command is the developer error `leyyo.bucket.ffprobe-missing`; the source (which may be a
+  command is the developer error `leyyo.file.probe.ffprobe-missing`; the source (which may be a
   signed address) is never put into an error or a log.
 - The tests on real media (`test/fixtures`: a 2-second H.264 clip and an AAC tone) run when
   `ffprobe` is on the `PATH` and are skipped otherwise.

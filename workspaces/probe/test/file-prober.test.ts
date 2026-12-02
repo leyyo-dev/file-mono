@@ -130,7 +130,7 @@ describe('fileProber', () => {
   test('[bucket-t252] a missing ffprobe is a developer error; output it cannot read is empty', async () => {
     await assert.rejects(
       fileProber.video('/tmp/a.mp4', { ffprobePath: '/nonexistent/ffprobe' }),
-      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.bucket.ffprobe-missing',
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.file.probe.ffprobe-missing',
     );
     // node answers `-v` with its version, which is no ffprobe output
     assert.deepEqual(await fileProber.video('/tmp/a.mp4', { ffprobePath: process.execPath }), {});
@@ -255,7 +255,7 @@ describe('fileProber.check', () => {
         { scanner: contentOnly },
       ),
       (e: unknown) =>
-        e instanceof DeveloperError && e.code === 'leyyo.bucket.scanner-objects-unsupported',
+        e instanceof DeveloperError && e.code === 'leyyo.file.probe.scanner-objects-unsupported',
     );
   });
 
@@ -263,7 +263,7 @@ describe('fileProber.check', () => {
     await assert.rejects(
       fileProber.check(SafeAvatar, { head: PNG, sizeBytes: PNG.length }),
       (e: unknown) =>
-        e instanceof DeveloperError && e.code === 'leyyo.bucket.probe-content-missing',
+        e instanceof DeveloperError && e.code === 'leyyo.file.probe.probe-content-missing',
     );
     await assert.rejects(
       fileProber.check(SafeAvatar, { head: PNG, sizeBytes: PNG.length, content: PNG }),
@@ -282,7 +282,7 @@ describe('fileProber.check', () => {
     await assert.rejects(
       fileProber.check(Clip, { head: mp4, sizeBytes: mp4.length }),
       (e: unknown) =>
-        e instanceof DeveloperError && e.code === 'leyyo.bucket.probe-location-missing',
+        e instanceof DeveloperError && e.code === 'leyyo.file.probe.probe-location-missing',
     );
     await assert.rejects(
       fileProber.check(
@@ -292,7 +292,7 @@ describe('fileProber.check', () => {
           ffprobePath: '/nonexistent/ffprobe',
         },
       ),
-      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.bucket.ffprobe-missing',
+      (e: unknown) => e instanceof DeveloperError && e.code === 'leyyo.file.probe.ffprobe-missing',
     );
   });
 });

@@ -103,7 +103,7 @@ export interface FileProber {
   /**
    * The duration and the size of a video or an audio file, read by ffprobe from a path or an
    * address (a short-lived link of the bucket); empty when ffprobe cannot read it.
-   * @throws {DeveloperError} `leyyo.bucket.ffprobe-missing` when the ffprobe command is not found.
+   * @throws {DeveloperError} `leyyo.file.probe.ffprobe-missing` when the ffprobe command is not found.
    */
   video(source: string, options?: VideoProbeOptions): Promise<VideoInfo>;
   /**
@@ -127,10 +127,10 @@ export interface FileProber {
    * into that field). Nothing a rule does not ask for is read, and nothing is taken from what the
    * client declared.
    * @throws {ValidationError} when a rule fails.
-   * @throws {DeveloperError} `leyyo.bucket.probe-content-missing` (a scan without `content` or `object`),
-   * `leyyo.bucket.probe-location-missing` (a duration without `location`),
-   * `leyyo.bucket.scanner-objects-unsupported` (an `object` with a scanner that has no `scanObject`),
-   * `leyyo.bucket.scanner-missing` (a scan without a scanner and without `@leyyo/scanner`).
+   * @throws {DeveloperError} `leyyo.file.probe.probe-content-missing` (a scan without `content` or `object`),
+   * `leyyo.file.probe.probe-location-missing` (a duration without `location`),
+   * `leyyo.file.probe.scanner-objects-unsupported` (an `object` with a scanner that has no `scanObject`),
+   * `leyyo.file.probe.scanner-missing` (a scan without a scanner and without `@leyyo/scanner`).
    */
   check<T>(type: AnyClass, source: ProbeSource, options?: ProbeCheckOptions): Promise<T>;
 }

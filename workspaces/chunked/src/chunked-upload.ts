@@ -1,4 +1,5 @@
 import {
+  ANSWERS_STEPS_TAG,
   AUTH_CLAIMS,
   defineInterceptor,
   DeveloperError,
@@ -151,6 +152,9 @@ function validateOptions(given: ChunkedUploadOptions | undefined): void {
 const def = defineInterceptor<ChunkedRoute>({
   fqn: FQN.of('ChunkedUpload'),
   contexts: ['http'],
+  // The steps of tus (the creation, `HEAD`, a chunk, `DELETE`) answer with headers and no body,
+  // so only the completion's answer is checked against `@Output`.
+  tags: [ANSWERS_STEPS_TAG],
   callback: (ctx: HandlerContext, route: ChunkedRoute, call: () => Promise<unknown>) =>
     uploadFlow.run(ctx, route, call),
 });
