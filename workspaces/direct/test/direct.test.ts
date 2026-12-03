@@ -28,14 +28,22 @@ const PNG = Buffer.from(
 const SECRET = 'a-secret-of-the-links-at-least-32-characters';
 
 class ImageStart {
-  @Field('string') @IsFileName() name!: string;
-  @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
-  @Field('number') sizeBytes!: number;
+  @Field('string')
+  @IsFileName()
+  name!: string;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/png'] })
+  mediaType!: string;
+  @Field('number')
+  sizeBytes!: number;
 }
 
 class ImageContent {
-  @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
-  @Field('number') sizeBytes!: number;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/png'] })
+  mediaType!: string;
+  @Field('number')
+  sizeBytes!: number;
 }
 
 /** What the handlers got. */

@@ -49,9 +49,15 @@ import { Max } from '@leyyo/rule-validator';
 import { ImageDimensions, IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 
 class StartAvatarUpload {
-  @Field('string') @IsFileName() name!: string;
-  @Field('string') @MediaTypeIn({ allow: ['image/*'], ban: ['image/svg+xml'] }) mediaType!: string;
-  @Field('number') @Max(5_000_000) sizeBytes!: number;
+  @Field('string')
+  @IsFileName()
+  name!: string;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/*'], ban: ['image/svg+xml'] })
+  mediaType!: string;
+  @Field('number')
+  @Max(5_000_000)
+  sizeBytes!: number;
 }
 
 @ImageDimensions({ minWidth: 128, maxWidth: 4096, ratio: 1 })
@@ -59,9 +65,13 @@ class AvatarContent {
   @Field('string')
   @MediaTypeIn({ allow: ['image/png', 'image/jpeg', 'image/webp'] })
   mediaType!: string;
-  @Field('number') @Max(5_000_000) sizeBytes!: number;
-  @Field('number') width!: number;
-  @Field('number') height!: number;
+  @Field('number')
+  @Max(5_000_000)
+  sizeBytes!: number;
+  @Field('number')
+  width!: number;
+  @Field('number')
+  height!: number;
 }
 ```
 

@@ -162,14 +162,21 @@ async function openScanner(): Promise<ScannerMemory> {
 }
 
 class Avatar {
-  @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
-  @Field('number') sizeBytes!: number;
-  @Field('number') width!: number;
-  @Field('number') height!: number;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/png'] })
+  mediaType!: string;
+  @Field('number')
+  sizeBytes!: number;
+  @Field('number')
+  width!: number;
+  @Field('number')
+  height!: number;
 }
 
 class SafeAvatar extends Avatar {
-  @Field('unknown') @IsVirusFree() scan: unknown;
+  @Field('unknown')
+  @IsVirusFree()
+  scan: unknown;
 }
 
 describe('fileProber.check', () => {
@@ -287,9 +294,12 @@ describe('fileProber.check', () => {
 
   test('[bucket-t257] a duration is read only when the class has durationSeconds, and needs a location', async () => {
     class Clip {
-      @Field('string') mediaType!: string;
-      @Field('number') sizeBytes!: number;
-      @Field('number') durationSeconds!: number;
+      @Field('string')
+      mediaType!: string;
+      @Field('number')
+      sizeBytes!: number;
+      @Field('number')
+      durationSeconds!: number;
     }
     // an MP4 header: ftyp box
     const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d69736f32', 'hex');
@@ -343,9 +353,14 @@ describe.skipIf(!hasFfprobe)('real media (needs ffprobe)', () => {
 
   test('[bucket-t264] check reads the type from the bytes and the duration with ffprobe, then runs the rules', async () => {
     class ShortClip {
-      @Field('string') @MediaTypeIn({ allow: ['video/*'] }) mediaType!: string;
-      @Field('number') sizeBytes!: number;
-      @Field('number') @Max(3) durationSeconds!: number;
+      @Field('string')
+      @MediaTypeIn({ allow: ['video/*'] })
+      mediaType!: string;
+      @Field('number')
+      sizeBytes!: number;
+      @Field('number')
+      @Max(3)
+      durationSeconds!: number;
     }
     const bytes = await readFile(CLIP);
     const head = bytes.subarray(0, fileProber.headBytes);
@@ -358,9 +373,13 @@ describe.skipIf(!hasFfprobe)('real media (needs ffprobe)', () => {
     assert.equal(clip.durationSeconds, 2);
 
     class TinyClip {
-      @Field('string') mediaType!: string;
-      @Field('number') sizeBytes!: number;
-      @Field('number') @Max(1) durationSeconds!: number;
+      @Field('string')
+      mediaType!: string;
+      @Field('number')
+      sizeBytes!: number;
+      @Field('number')
+      @Max(1)
+      durationSeconds!: number;
     }
     await assert.rejects(
       fileProber.check(TinyClip, { head, sizeBytes: bytes.length, location: CLIP }),

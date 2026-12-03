@@ -14,7 +14,9 @@ type FieldDecorator = (value: undefined, context: ClassFieldDecoratorContext) =>
 /** Runs one rule on one value through the input pipeline of leyyo/core. */
 function run(rule: FieldDecorator, value: unknown): unknown {
   class Probe {
-    @Field('unknown') @rule value: unknown;
+    @Field('unknown')
+    @rule
+    value: unknown;
   }
   return parseInput<Probe>({ value }, Probe).value;
 }
@@ -86,7 +88,9 @@ describe('IsFileName', () => {
 
   test('[bucket-t235] gives its JSON Schema, and the pattern agrees with the validator', () => {
     class Upload {
-      @Field('string') @IsFileName({ maxLength: 100 }) name!: string;
+      @Field('string')
+      @IsFileName({ maxLength: 100 })
+      name!: string;
     }
     const [field] = fieldsOf(Upload);
     const validator = field?.validators[0];
@@ -260,8 +264,10 @@ describe('ImageDimensions', () => {
   test('[bucket-t245] checks a class with width and height fields', () => {
     @ImageDimensions({ maxWidth: 100 })
     class Photo {
-      @Field('number') width!: number;
-      @Field('number') height!: number;
+      @Field('number')
+      width!: number;
+      @Field('number')
+      height!: number;
     }
     assert.equal(parseInput<Photo>({ width: 100, height: 50 }, Photo).width, 100);
     assert.throws(() => parseInput({ width: 101, height: 50 }, Photo), ValidationError);
@@ -270,8 +276,10 @@ describe('ImageDimensions', () => {
   test('[bucket-t270] on a class too, the violation names the limit that failed', () => {
     @ImageDimensions({ minWidth: 640 })
     class Banner {
-      @Field('number') width!: number;
-      @Field('number') height!: number;
+      @Field('number')
+      width!: number;
+      @Field('number')
+      height!: number;
     }
     try {
       parseInput({ width: 64, height: 64 }, Banner);

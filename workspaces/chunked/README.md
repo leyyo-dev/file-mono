@@ -63,14 +63,22 @@ ChunkedUploader.create()
   .attach();
 
 class FrameStart {
-  @Field('string') @IsFileName() name!: string;
-  @Field('string') @MediaTypeIn({ allow: ['image/*'] }) mediaType!: string;
-  @Field('number') sizeBytes!: number;
+  @Field('string')
+  @IsFileName()
+  name!: string;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/*'] })
+  mediaType!: string;
+  @Field('number')
+  sizeBytes!: number;
 }
 
 class FrameContent {
-  @Field('string') @MediaTypeIn({ allow: ['image/png', 'image/jpeg'] }) mediaType!: string;
-  @Field('number') sizeBytes!: number;
+  @Field('string')
+  @MediaTypeIn({ allow: ['image/png', 'image/jpeg'] })
+  mediaType!: string;
+  @Field('number')
+  sizeBytes!: number;
 }
 
 @Controller({ path: '/bikes' })

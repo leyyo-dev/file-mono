@@ -26,7 +26,8 @@ const tus = { 'Tus-Resumable': '1.0.0' };
 
 /** The answer of a route that declares its output. */
 class PhotoDto {
-  @Field('string') name!: string;
+  @Field('string')
+  name!: string;
 }
 
 /** What the handlers got, by route. */

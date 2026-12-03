@@ -123,14 +123,22 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
       tempDir = await mkdtemp(join(tmpdir(), 'leyyo-chunked-suite-'));
 
       class StartImage {
-        @Field('string') @IsFileName() name!: string;
-        @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
-        @Field('number') sizeBytes!: number;
+        @Field('string')
+        @IsFileName()
+        name!: string;
+        @Field('string')
+        @MediaTypeIn({ allow: ['image/png'] })
+        mediaType!: string;
+        @Field('number')
+        sizeBytes!: number;
       }
 
       class ImageContent {
-        @Field('string') @MediaTypeIn({ allow: ['image/png'] }) mediaType!: string;
-        @Field('number') sizeBytes!: number;
+        @Field('string')
+        @MediaTypeIn({ allow: ['image/png'] })
+        mediaType!: string;
+        @Field('number')
+        sizeBytes!: number;
       }
 
       @Controller({ path: '/uploads' })
