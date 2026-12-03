@@ -54,6 +54,7 @@ const keep: FileRef = { id: 'f1' };
 ```
 
 - `url` of the lookup is the link the service made (public, signed or behind its own checks); Leyyo
-  never makes or keeps one.
+  never makes one (file-t82), and keeps one only in the answer of a chunked upload kept for a repeat
+  of its last chunk, unless the route sets `shouldKeepAnswer: false` (file-t126).
 - The FQNs are under `leyyo.file` (`leyyo.file.FileLookup`), in `src/assets/leyyo/types.json`
   (`leyyo gen -w types`).

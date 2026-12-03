@@ -42,13 +42,32 @@ class FrameController {
   }
 }
 
-/** The uploader of a case: a memory store and a memory bucket, connected or not. */
-const attach = async (isConnected: boolean): Promise<void> => {
+/**
+ * The uploader of a case: a memory store and a memory bucket, connected or not. With `stallMs`
+ * the bucket's put never reads its body (it gives up only when the body is destroyed), and the
+ * completion lease of the uploader is `stallMs`. With `isDeaf` too, the put never settles, not
+ * even when its body is destroyed.
+ */
+const attach = async (isConnected: boolean, stallMs?: number, isDeaf = false): Promise<void> => {
   const bucket = BucketMemory.create('frames').configure({}).attach();
   if (isConnected) {
     await bucket.connect();
   }
-  ChunkedUploader.create().store(memoryChunkStore()).target('frames').attach();
+  if (stallMs !== undefined) {
+    Object.defineProperty(bucket, 'put', {
+      value: (_key: string, body: unknown): Promise<void> =>
+        new Promise((_resolve, reject) => {
+          if (isDeaf) {
+            return;
+          }
+          (body as NodeJS.ReadableStream).once('close', () => {
+            reject(new Error('the body was destroyed'));
+          });
+        }),
+    });
+  }
+  const setup = ChunkedUploader.create().store(memoryChunkStore()).target('frames');
+  (stallMs === undefined ? setup : setup.options({ completionLeaseMs: stallMs })).attach();
 };
 
 describe('a route without an owner, over real HTTP', () => {
@@ -62,10 +81,14 @@ describe('a route without an owner, over real HTTP', () => {
     buckets.$testReset();
   });
 
-  const send = async (isConnected: boolean): Promise<Response[]> => {
+  const send = async (
+    isConnected: boolean,
+    stallMs?: number,
+    isDeaf = false,
+  ): Promise<Response[]> => {
     config.load({ sources: [testTool.source({ DEPLOY_ENV: 'development' })] });
     const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
-    await attach(isConnected);
+    await attach(isConnected, stallMs, isDeaf);
     await chunkedUploaders.start();
     httpServer.mount({ controllers: [FrameController] });
     const base = `http://127.0.0.1:${String((await server.listen()).port)}`;
@@ -112,6 +135,22 @@ describe('a route without an owner, over real HTTP', () => {
     // The bucket was never connected: its put fails before it reads a byte (it hung before).
     const failed = await send(false);
     assert.equal(failed.at(-1)?.status, 503);
+  });
+
+  test('[file-t165] a put that never reads its body holds the completion no longer than completionLeaseMs', async () => {
+    const startedMs = Date.now();
+    const answers = await send(true, 300);
+    const last = answers.at(-1);
+    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
+  });
+
+  test('[file-t172] a put that ignores the end of its body holds the completion no longer than about twice completionLeaseMs', async () => {
+    const startedMs = Date.now();
+    const answers = await send(true, 300, true);
+    const last = answers.at(-1);
+    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 });
 

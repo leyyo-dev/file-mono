@@ -15,6 +15,7 @@ export {
 } from './direct-upload.ts';
 export {
   DirectUploadInvalidError,
+  DirectUploadKeyTakenError,
   DirectUploadNotFoundError,
   DirectUploadTooLargeError,
 } from './errors/index.ts';

@@ -122,6 +122,48 @@ describe('the records chunk store', () => {
     assert.equal(await store.uploadRecords.collection.count([], { isConsistent: true }), 0);
   });
 
+  test('[file-t168] keeps the metadata as JSON text: a name the client chose is never a field of the store', async () => {
+    const store = await opened(await memoryEntityStore());
+    const record = recordOf(Date.now(), 4, {
+      metadata: { filename: 'a.txt', 'odd.key$': 'x', state: 'done' },
+    });
+    await store.create(record);
+    const found = await store.uploadRecords.get(record.id);
+    assert.ok(found !== undefined);
+    assert.equal(typeof found.value['metadata'], 'string');
+    for (const name of ['filename', 'odd.key$']) {
+      assert.equal(Object.hasOwn(found.value, name), false, name);
+    }
+    assert.equal(found.value['state'], 'uploading');
+    testMatch.like(await store.find(record.id), {
+      state: 'uploading',
+      metadata: { filename: 'a.txt', 'odd.key$': 'x', state: 'done' },
+    });
+  });
+
+  test('[file-t169] a chunk of a loser left behind (its pod died between the two writes) is never read', async () => {
+    const store = await opened(await memoryEntityStore());
+    const now = Date.now();
+    const record = recordOf(now, 8);
+    await store.create(record);
+    assert.equal(await store.append(record.id, writeOf(0, 'aaaa', now + 60_000)), true);
+    // The loser wrote its chunk at the same offset and died before it moved the offset.
+    const inserted = await store.chunkRecords.insertIfAbsent(
+      `${record.id}.${'0'.padStart(16, '0')}.loser`,
+      {
+        uploadId: record.id,
+        startBytes: 0,
+        sizeBytes: 4,
+        nonce: 'loser',
+        data: Buffer.from('zzzz').toString('base64'),
+      },
+    );
+    assert.equal(inserted.isInserted, true);
+    assert.equal(await store.append(record.id, writeOf(4, 'bbbb', now + 60_000)), true);
+    assert.equal(await textOf(store.chunks(record.id)), 'aaaabbbb');
+    assert.equal(await textOf(store.chunks(record.id, 2)), 'aabbbb');
+  });
+
   test("[file-t163] the uploader takes its time from the store's clock: its now, and the sweep without a time", async () => {
     let now = 5_000_000;
     const entity = await memoryEntityStore(() => now);

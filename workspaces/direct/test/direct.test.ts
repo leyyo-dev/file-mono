@@ -295,6 +295,26 @@ describe('@DirectUpload', () => {
     assert.ok(left[0]?.endsWith('.done'));
   });
 
+  test('[file-t170] never overwrites a file already under the key: the completion is 409 and the file stays', async () => {
+    const link = (await (
+      await sign('/plain', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+    ).json()) as DirectUploadLink;
+    const id = link.uploadId.split('.')[0] ?? '';
+    const bucket = buckets.get('uploads');
+    const before = Buffer.from('a file that was there first');
+    await bucket.put(`plain/${id}`, before, { contentType: 'text/plain' });
+    await put(link, PNG);
+    const done = await complete('/plain', link.uploadId);
+    assert.equal(done.status, 409);
+    testMatch.like(await done.json(), { name: 'leyyo.file.direct.DirectUploadKeyTakenError' });
+    assert.deepEqual(Buffer.from(await bucket.read(`plain/${id}`)), before);
+    testMatch.like(await bucket.stat(`plain/${id}`), { contentType: 'text/plain' });
+    // A repeat claims nothing either: no marker was left behind.
+    const again = await complete('/plain', link.uploadId);
+    assert.equal(again.status, 409);
+    await again.arrayBuffer();
+  });
+
   test('[file-t103] stops the start when a route uploads to a bucket that signs no links', async () => {
     await buckets.get('uploads').close();
     buckets.$testReset();

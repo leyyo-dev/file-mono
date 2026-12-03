@@ -248,6 +248,29 @@ class ChunkAssembler {
   }
 
   /**
+   * Waits for a failed put to settle, bounded by the completion lease: a put that neither reads its
+   * body nor fails when the body is destroyed never holds the call.
+   */
+  private async _settled(putting: Promise<unknown>, target: AssemblyTarget): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, target.uploader.settings.completionLeaseMs);
+      timer.unref();
+    });
+    try {
+      await Promise.race([
+        putting.then(
+          () => undefined,
+          () => undefined,
+        ),
+        bound,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Reads chunks until the head is full or they end: the chunks read, and the next result of the
    * iterator, not yet kept.
    */
@@ -324,7 +347,7 @@ class ChunkAssembler {
     } catch (e) {
       body.destroy();
       await iterator.return?.();
-      await putting.catch(() => undefined);
+      await this._settled(putting, target);
       await bucket.delete(key).catch(() => undefined);
       throw BaseError.cast(e);
     }

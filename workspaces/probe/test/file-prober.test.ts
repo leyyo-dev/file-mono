@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { DeveloperError, Field, ValidationError } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { MediaTypeIn } from '@leyyo/file-upload';
 import { Max } from '@leyyo/rule-validator';
 import { FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
@@ -134,6 +135,19 @@ describe('fileProber', () => {
     );
     // node answers `-v` with its version, which is no ffprobe output
     assert.deepEqual(await fileProber.video('/tmp/a.mp4', { ffprobePath: process.execPath }), {});
+  });
+
+  test('[file-t171] the source, which may be a signed address, is never put into the error of a missing ffprobe', async () => {
+    const source = 'https://files.example/a.mp4?X-Amz-Signature=s3cr3t-signature';
+    const e = await testTool.rejectionOf(
+      fileProber.video(source, { ffprobePath: '/nonexistent/ffprobe' }),
+    );
+    assert.ok(e instanceof DeveloperError, String(e));
+    assert.equal(e.code, 'leyyo.file.probe.ffprobe-missing');
+    assert.equal(e.cause, undefined);
+    const text = `${e.message} ${JSON.stringify(e.params)} ${JSON.stringify(e)} ${e.stack ?? ''}`;
+    assert.equal(text.includes('s3cr3t-signature'), false);
+    assert.equal(text.includes('files.example'), false);
   });
 });
 

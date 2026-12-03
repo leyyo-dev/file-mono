@@ -1,12 +1,12 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, Output, provider } from '@leyyo/core';
+import { config, Field, Output, provider, type HandlerContext } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { fileHooks, type FileLookup } from '@leyyo/file';
 import { FileHookMemory } from '@leyyo/file/testing';
-import { Controller, httpServer } from '@leyyo/server';
+import { Controller, HTTP_RESPONSE, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import {
   ChunkedUpload,
@@ -23,6 +23,11 @@ const PNG = Buffer.from(
 );
 
 const tus = { 'Tus-Resumable': '1.0.0' };
+
+/** The answer of a route that declares its output. */
+class PhotoDto {
+  @Field('string') name!: string;
+}
 
 /** What the handlers got, by route. */
 const seen: { file?: ChunkedFile } = {};
@@ -43,6 +48,23 @@ class FileController {
   own(file: ChunkedFile): Promise<{ kept: string | undefined }> {
     seen.file = file;
     return Promise.resolve({ kept: file.lookup?.id });
+  }
+
+  /** Sets a cookie of its own with its answer. */
+  @ChunkedUpload({ path: '/cookie', chunkSizeBytes: 65_536 })
+  @Output('unknown')
+  cookie(file: ChunkedFile, ctx?: HandlerContext): Promise<{ name: string }> {
+    seen.file = file;
+    ctx?.find(HTTP_RESPONSE)?.setCookie('session', 's-1', { httpOnly: true });
+    return Promise.resolve({ name: file.name ?? '' });
+  }
+
+  /** Declares its output: only the answer of the completion is checked against it. */
+  @ChunkedUpload({ path: '/typed', chunkSizeBytes: 65_536 })
+  @Output(PhotoDto)
+  typed(file: ChunkedFile): Promise<{ name: string }> {
+    seen.file = file;
+    return Promise.resolve({ name: file.name ?? '' });
   }
 }
 
@@ -172,5 +194,63 @@ describe('chunked uploads through a file hook', () => {
       await testTool.rejectionCodeOf(chunkedUploaders.start()),
       'leyyo.file.chunked.hook-not-found',
     );
+  });
+
+  test('[file-t166] a repeat of the last chunk gets the kept answer without the headers the handler set itself', async () => {
+    const base = await start(() => {
+      ChunkedUploader.create().store(memoryChunkStore()).attach();
+      return Promise.resolve();
+    });
+    const { res, url } = await uploadAt(base, '/cookie');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('set-cookie') ?? '', /^session=s-1/);
+    const answer: unknown = await res.json();
+    const repeat = await patchAt(url);
+    assert.equal(repeat.status, 200);
+    assert.equal(repeat.headers.get('set-cookie'), null);
+    assert.equal(repeat.headers.get('upload-offset'), String(PNG.length));
+    assert.deepEqual(await repeat.json(), answer);
+  });
+
+  test('[file-t167] a route with an output type answers the creation, HEAD and a chunk with headers only, unchecked; the completion answers the type', async () => {
+    const base = await start(() => {
+      ChunkedUploader.create().store(memoryChunkStore()).attach();
+      return Promise.resolve();
+    });
+    const created = await fetch(`${base}/typed`, {
+      method: 'POST',
+      headers: {
+        ...tus,
+        'Upload-Length': String(PNG.length),
+        'Upload-Metadata': `filename ${Buffer.from('dot.png').toString('base64')}`,
+      },
+    });
+    assert.equal(created.status, 201);
+    const url = new URL(created.headers.get('location') ?? '', base).toString();
+    const half = 20;
+    const first = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        ...tus,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '0',
+      },
+      body: PNG.subarray(0, half),
+    });
+    assert.equal(first.status, 204);
+    const head = await fetch(url, { method: 'HEAD', headers: tus });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('upload-offset'), String(half));
+    const last = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        ...tus,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': String(half),
+      },
+      body: PNG.subarray(half),
+    });
+    assert.equal(last.status, 200);
+    assert.deepEqual(await last.json(), { name: 'dot.png' });
   });
 });

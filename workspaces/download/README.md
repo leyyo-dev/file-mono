@@ -37,7 +37,7 @@ Stability: stable — follows semantic versioning from 1.0.
 
 # @leyyo/file-download
 
-File downloads on routes of `@leyyo/server`, streamed, never whole in memory:
+File downloads on routes of `@leyyo/server`, streamed, never whole in memory (file-t84, file-t85):
 
 - `@FileDownload(...)`: the file a handler names, a file of the file hook (`{ id }`, a
   `FileRef`) or a key of a bucket, with ranges, entity tags, a safe name and the right
@@ -146,7 +146,7 @@ export(): AsyncIterable<Order> {
 }
 ```
 
-- The header texts are read once per call in the caller's language (`callLanguage.locale`); set
+- The header texts are read once per call in the caller's language (`callLanguage.locale`, file-t93); set
   it before the rows are read (a caller middleware does).
 - Return the rows from a plain method: an `async *` handler's body runs only when the first row
   is read, after the head of the answer was written.

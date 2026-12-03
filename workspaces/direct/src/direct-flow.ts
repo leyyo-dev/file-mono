@@ -14,6 +14,7 @@ import { HTTP_REQUEST, HTTP_RESPONSE, type HttpResponseControl } from '@leyyo/se
 import type { DirectFile, DirectRoute } from './direct-upload.ts';
 import { DirectUploadInvalidError } from './errors/direct-upload-invalid.error.ts';
 import { DirectUploadNotFoundError } from './errors/direct-upload-not-found.error.ts';
+import { DirectUploadKeyTakenError } from './errors/direct-upload-key-taken.error.ts';
 import { DirectUploadTooLargeError } from './errors/direct-upload-too-large.error.ts';
 
 const log = logger.named('leyyo.file.direct.DirectFlow');
@@ -231,14 +232,23 @@ class DirectFlow {
         }
         throw e;
       }
-      await bucket.put(`${incoming}${DONE_SUFFIX}`, new Uint8Array(0), {
-        contentType: 'application/octet-stream',
-      });
+      const marker = `${incoming}${DONE_SUFFIX}`;
+      const wasMarked = (await this._stat(bucket, marker)) !== undefined;
+      if (!wasMarked) {
+        await bucket.put(marker, new Uint8Array(0), {
+          contentType: 'application/octet-stream',
+        });
+      }
       try {
         await bucket.copy(hold, key, { canOverwrite: false });
       } catch (e) {
         if (!(e instanceof BucketConflictError)) {
           throw e;
+        }
+        if (!wasMarked) {
+          // The key held another file before this upload: it stays, and nothing claims it.
+          await bucket.delete(marker);
+          throw new DirectUploadKeyTakenError();
         }
         // Moved by a completion before (a repeat), whose file stays as it is.
         await bucket.delete(incoming);
