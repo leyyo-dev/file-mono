@@ -141,7 +141,7 @@ repository's own.
 
 - **Mapping.** The namespace `file`; the collections `uploads`, `upload_chunks` and `upload_parts`
   (`leyyo_file_uploads`, `leyyo_file_upload_chunks`, `leyyo_file_upload_parts` with the default
-  prefix `LEYYO_TABLE_PREFIX`). The tables of the old stores were `chunked_uploads`,
+  prefix `RECORD_TABLE_PREFIX`). The tables of the old stores were `chunked_uploads`,
   `chunked_upload_parts` (the chunks) and `chunked_upload_bucket_parts`; the new names say what
   they hold (a chunk is not a part of the bucket).
 - **The chain of the document store kept.** A chunk record is written first under a key of its own

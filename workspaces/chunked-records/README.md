@@ -69,7 +69,7 @@ The collections come from the schema, not from the code above: see [Schema](#sch
 
 ## What it keeps
 
-The namespace `file` of the record layer; the prefix is `LEYYO_TABLE_PREFIX` of
+The namespace `file` of the record layer; the prefix is `RECORD_TABLE_PREFIX` of
 `@leyyo/record`, `leyyo_` by default.
 
 | Collection                 | Key                                      | Indexes                                                                                      |
