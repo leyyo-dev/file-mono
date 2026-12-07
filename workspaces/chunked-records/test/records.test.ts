@@ -2,8 +2,8 @@ import { beforeAll, beforeEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
-import { entityStores, type EntityStore } from '@leyyo/entity';
-import { MemoryEntityStore } from '@leyyo/entity/testing';
+import { recordStores, type RecordStore } from '@leyyo/record';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 import { ChunkedUploader } from '@leyyo/file-chunked';
 import {
   FILE_RECORDS_NAMESPACE,
@@ -16,10 +16,10 @@ import { recordOf, schemaRaceTest, sharedStoreScenarios, textOf, writeOf } from 
 
 let count = 0;
 
-/** A connected memory entity store of its own, on `clock` when given. */
-async function memoryEntityStore(clock?: () => number): Promise<EntityStore> {
+/** A connected memory record store of its own, on `clock` when given. */
+async function memoryRecordStore(clock?: () => number): Promise<RecordStore> {
   count++;
-  const setup = MemoryEntityStore.create(`chunked-records-${String(count)}`);
+  const setup = MemoryRecordStore.create(`chunked-records-${String(count)}`);
   const entity = (clock === undefined ? setup : setup.clock(clock)).attach();
   await entity.connect();
   return entity;
@@ -27,7 +27,7 @@ async function memoryEntityStore(clock?: () => number): Promise<EntityStore> {
 
 /** A records store on `entity`, its schema made and opened. */
 async function opened(
-  entity: EntityStore,
+  entity: RecordStore,
   options: RecordsChunkStoreOptions = {},
 ): Promise<RecordsChunkStore> {
   const store = recordsChunkStore({
@@ -47,21 +47,21 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  entityStores.$testReset();
+  recordStores.$testReset();
 });
 
 chunkStoreSuite('records store on memory', {
   store: async () =>
-    recordsChunkStore({ store: (await memoryEntityStore()).name, shouldCreateCollections: true }),
+    recordsChunkStore({ store: (await memoryRecordStore()).name, shouldCreateCollections: true }),
 });
 
 sharedStoreScenarios('memory', async () => {
-  const entity = await memoryEntityStore();
+  const entity = await memoryRecordStore();
   return [await opened(entity), await opened(entity)];
 });
 
 schemaRaceTest('memory', async () => {
-  const name = (await memoryEntityStore()).name;
+  const name = (await memoryRecordStore()).name;
   return Promise.allSettled(
     [1, 2].map((): Promise<void> =>
       recordsChunkStore({ store: name, shouldCreateCollections: true }).open(),
@@ -71,7 +71,7 @@ schemaRaceTest('memory', async () => {
 
 describe('the records chunk store', () => {
   test('[file-t158] keeps three collections in the namespace file, plans them with their indexes and sizes a chunk to the largest record as base64', async () => {
-    const entity = await memoryEntityStore();
+    const entity = await memoryRecordStore();
     const store = await opened(entity);
     assert.equal(FILE_RECORDS_NAMESPACE, 'file');
     assert.equal(store.name, `records:${entity.name}`);
@@ -94,13 +94,13 @@ describe('the records chunk store', () => {
       'leyyo.file.chunked.records.invalid-chunk-size',
     );
     testMatch.like(await testTool.rejectionOf(recordsChunkStore({ store: 'nowhere' }).open()), {
-      code: 'leyyo.entity.store.not-found',
+      code: 'leyyo.record.store.not-found',
     });
   });
 
   test("[file-t161] a done upload answers repeats until its keep time by the store's clock, then reads as missing and the sweep purges it with the record layer's expire", async () => {
     let now = 1_000_000;
-    const entity = await memoryEntityStore(() => now);
+    const entity = await memoryRecordStore(() => now);
     const store = await opened(entity, { clockRefreshMs: 0 });
     const done = recordOf(now, 4);
     const abandoned = recordOf(now, 4, { expiresAtMs: now + 5000 });
@@ -123,7 +123,7 @@ describe('the records chunk store', () => {
   });
 
   test('[file-t168] keeps the metadata as JSON text: a name the client chose is never a field of the store', async () => {
-    const store = await opened(await memoryEntityStore());
+    const store = await opened(await memoryRecordStore());
     const record = recordOf(Date.now(), 4, {
       metadata: { filename: 'a.txt', 'odd.key$': 'x', state: 'done' },
     });
@@ -142,7 +142,7 @@ describe('the records chunk store', () => {
   });
 
   test('[file-t169] a chunk of a loser left behind (its pod died between the two writes) is never read', async () => {
-    const store = await opened(await memoryEntityStore());
+    const store = await opened(await memoryRecordStore());
     const now = Date.now();
     const record = recordOf(now, 8);
     await store.create(record);
@@ -166,7 +166,7 @@ describe('the records chunk store', () => {
 
   test("[file-t163] the uploader takes its time from the store's clock: its now, and the sweep without a time", async () => {
     let now = 5_000_000;
-    const entity = await memoryEntityStore(() => now);
+    const entity = await memoryRecordStore(() => now);
     const store = await opened(entity, { clockRefreshMs: 0 });
     const uploader = ChunkedUploader.create('records-clock').store(store).attach();
     assert.equal(await uploader.now(), 5_000_000);

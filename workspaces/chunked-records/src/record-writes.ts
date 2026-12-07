@@ -1,11 +1,11 @@
 import { ConflictError } from '@leyyo/core';
-import type { StoreValue } from '@leyyo/entity';
 import {
-  RecordConflictError,
   type RecordCollection,
+  RecordConflictError,
   type RecordInsert,
+  type StoreValue,
   type SystemRecord,
-} from '@leyyo/entity-records';
+} from '@leyyo/record';
 
 /** How often a write that lost a race (a moved revision) reads the record again. */
 const TRIES = 5;

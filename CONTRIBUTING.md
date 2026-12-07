@@ -8,7 +8,7 @@ nothing a CI runs needs it.
 ## Dependencies
 
 - `@leyyo/core`, `@leyyo/server`, `@leyyo/common-http`, `@leyyo/bucket`, `@leyyo/entity` and
-  `@leyyo/entity-records` come from the registry; they are peer dependencies of the packages that
+  `@leyyo/record` come from the registry; they are peer dependencies of the packages that
   use them, and dev dependencies for their own tests. The packages of this repository are linked
   with `"*"`.
 - `@leyyo/file-chunked-records` keeps the chunked uploads on the system record layer of

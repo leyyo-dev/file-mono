@@ -1,4 +1,4 @@
-import type { RecordCollection } from '@leyyo/entity-records';
+import type { RecordCollection } from '@leyyo/record';
 
 /** A collection with the indexes it is planned with. */
 interface PlannedCollection {

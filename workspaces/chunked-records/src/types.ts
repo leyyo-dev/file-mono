@@ -1,9 +1,9 @@
-import type { RecordCollection } from '@leyyo/entity-records';
+import type { RecordCollection } from '@leyyo/record';
 import type { ChunkStore } from '@leyyo/file-chunked';
 
 /** Options of `recordsChunkStore`. */
 export interface RecordsChunkStoreOptions {
-  /** The entity store the records live in, by name; `main` when left out. */
+  /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;
   /**
    * How long the offset to the store's clock is used before it is read again, in milliseconds
@@ -20,15 +20,15 @@ export interface RecordsChunkStoreOptions {
   readonly shouldCreateCollections?: boolean;
   /**
    * The largest chunk kept in one record. By default it is what fits the largest record of the
-   * entity store's database as base64, with room for the other fields.
+   * record store's database as base64, with room for the other fields.
    */
   readonly maxChunkBytes?: number;
 }
 
 /**
- * The store of chunked uploads on the system records of `@leyyo/entity-records`: the collections
+ * The store of chunked uploads on the system records of `@leyyo/record`: the collections
  * `file.uploads`, `file.upload_chunks` and `file.upload_parts` (`leyyo_file_uploads`,
- * `leyyo_file_upload_chunks`, `leyyo_file_upload_parts`) on any entity store.
+ * `leyyo_file_upload_chunks`, `leyyo_file_upload_parts`) on any record store.
  */
 export interface RecordsChunkStore extends ChunkStore {
   /** The uploads, one record per upload id; a `done` upload expires by `keptUntilMs`. */

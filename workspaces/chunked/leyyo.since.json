@@ -1,0 +1,22 @@
+{
+  "leyyo.file.chunked.ChunkMediaTypeError": "2.0.0",
+  "leyyo.file.chunked.ChunkPastLengthError": "2.0.0",
+  "leyyo.file.chunked.ChunkTooLargeError": "2.0.0",
+  "leyyo.file.chunked.ChunkedFileForm": "2.0.0",
+  "leyyo.file.chunked.ChunkedFileForm#bucket": "2.0.0",
+  "leyyo.file.chunked.ChunkedFileForm#buffer": "2.0.0",
+  "leyyo.file.chunked.ChunkedFileForm#path": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadBusyError": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadLimitError": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadNotFoundError": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadState": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadState#completing": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadState#done": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadState#uploading": "2.0.0",
+  "leyyo.file.chunked.ChunkedUploadTooLargeError": "2.0.0",
+  "leyyo.file.chunked.TusVersionUnsupportedError": "2.0.0",
+  "leyyo.file.chunked.UploadLengthInvalidError": "2.0.0",
+  "leyyo.file.chunked.UploadMetadataInvalidError": "2.0.0",
+  "leyyo.file.chunked.UploadOffsetInvalidError": "2.0.0",
+  "leyyo.file.chunked.UploadOffsetMismatchError": "2.0.0"
+}

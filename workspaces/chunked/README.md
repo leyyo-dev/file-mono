@@ -48,14 +48,14 @@ install the package has none of it.
 import { Field, Output } from '@leyyo/core';
 import { Controller } from '@leyyo/server';
 import { BucketS3 } from '@leyyo/bucket-s3';
-import { PostgresEntityStore } from '@leyyo/entity-postgres';
+import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 import { ChunkedUpload, ChunkedUploader, type ChunkedFile } from '@leyyo/file-chunked';
 import { recordsChunkStore } from '@leyyo/file-chunked-records';
 
-// The application: where the sessions and chunks live (an entity store, any database of
+// The application: where the sessions and chunks live (a record store, any database of
 // @leyyo/entity), where the files go.
-PostgresEntityStore.create().database('main').attach();
+PostgresRecordStore.create().database('main').attach();
 BucketS3.named('frames').configure(BUCKET_S3_FRAMES_CONFIG).attach();
 ChunkedUploader.create()
   .store(recordsChunkStore({ store: 'main' }))
@@ -193,7 +193,7 @@ What happens when, with native parts:
 ## Writing a store
 
 The store of a database is `recordsChunkStore` of `@leyyo/file-chunked-records`, on the system
-records of any entity store; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
+records of any record store; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
 replaced by it on 2026-12-02 (its README says what happens to their tables). A store of its own
 implements `ChunkStore` and runs the shared suites (see "Testing").
 

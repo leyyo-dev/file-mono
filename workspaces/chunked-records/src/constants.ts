@@ -1,7 +1,7 @@
 /** The namespace of the collections: the tables are `{prefix}file_uploads`, `_upload_chunks`, `_upload_parts`. */
 export const FILE_RECORDS_NAMESPACE = 'file';
 
-/** The largest record of an entity store's database, by its `tech`, in bytes. */
+/** The largest record of a record store's database, by its `tech`, in bytes. */
 export const RECORD_LIMITS: Readonly<Record<string, number>> = {
   postgres: 67_108_864,
   mysql: 16_777_216,

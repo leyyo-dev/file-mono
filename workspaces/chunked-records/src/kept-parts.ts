@@ -1,5 +1,4 @@
-import type { StoreValue } from '@leyyo/entity';
-import { RECORD_MAX_LIMIT, type RecordCollection } from '@leyyo/entity-records';
+import { RECORD_MAX_LIMIT, type RecordCollection, type StoreValue } from '@leyyo/record';
 import type { ChunkPart } from '@leyyo/file-chunked';
 import { recordWrites } from './record-writes.ts';
 import { uploadValue } from './upload-value.ts';

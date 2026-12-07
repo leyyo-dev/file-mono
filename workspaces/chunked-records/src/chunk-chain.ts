@@ -1,5 +1,4 @@
-import { StoreMissingError } from '@leyyo/entity';
-import type { SystemRecord } from '@leyyo/entity-records';
+import { StoreMissingError, type SystemRecord } from '@leyyo/record';
 import { uploadValue } from './upload-value.ts';
 
 /** What `chunks` reads of a chunk record first, to find the chain of the winning writes. */

@@ -29,8 +29,8 @@ Stability: stable — follows semantic versioning from 1.0.
 # @leyyo/file-types
 
 File types of the Leyyo platform, for Node.js and front ends alike: types only, no runtime code.
-The file service behind the file hook of `@leyyo/file` keeps the files; these are the shapes an
-entity stores and a read or an upload gives.
+The file service behind the file hook of `@leyyo/file` keeps the files; these are the shapes a
+record stores and a read or an upload gives.
 
 | Type             | What it is                                                                                                       |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------- |

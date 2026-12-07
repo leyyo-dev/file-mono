@@ -34,7 +34,7 @@ Workspaces (each versions on its own):
 - `workspaces/testing`: `@leyyo/file-testing`, the shared tests of the stores of chunked uploads
   on Vitest, a dev dependency of tests only (`x-be-component`).
 - `workspaces/chunked-records`: `@leyyo/file-chunked-records`, the store of chunked uploads on
-  the system records of `@leyyo/entity-records`, on any entity store: PostgreSQL, MySQL, SQL
+  the system records of `@leyyo/record`, on any record store: PostgreSQL, MySQL, SQL
   Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB (`x-be-component`). It
   replaced `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` on 2026-12-02.
 - `workspaces/download`: `@leyyo/file-download`, `@FileDownload` (a file of the hook or a bucket

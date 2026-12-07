@@ -100,7 +100,7 @@ export interface ChunkWrite {
 
 /**
  * Where the sessions and the chunks of chunked uploads live, shared by every pod: the next chunk
- * of an upload may reach any of them. The system records of any entity store
+ * of an upload may reach any of them. The system records of any record store
  * (`@leyyo/file-chunked-records`) or a memory store for tests (`@leyyo/file-chunked/testing`).
  * Every change is atomic, so two calls at once never both win.
  */

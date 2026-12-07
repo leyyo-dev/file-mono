@@ -135,8 +135,8 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
 ### The records store (2026-12-02, todo entity-681)
 
 `@leyyo/file-chunked-records` keeps the uploads on the system record layer of leyyo/entity-mono
-(`@leyyo/entity-records`), the way the scheduler and the webhooks moved the same day: one store on
-every database the entity stores run on, instead of a SQL driver and a document driver of the
+(`@leyyo/record`), the way the scheduler and the webhooks moved the same day: one store on
+every database the record stores run on, instead of a SQL driver and a document driver of the
 repository's own.
 
 - **Mapping.** The namespace `file`; the collections `uploads`, `upload_chunks` and `upload_parts`
@@ -148,7 +148,7 @@ repository's own.
   (upload id, start, random nonce, with the nonce of the chunk before it), then the upload's offset
   moves at the revision read; a loser removes its chunk; `chunks` follows the nonces back from the
   upload's `lastNonce`, so a chunk left by a pod that died between the two writes is never read.
-  No transaction, so every entity store runs it (file-t159).
+  No transaction, so every record store runs it (file-t159).
 - **Expiry through the layer, where nothing else is owed.** A `done` upload gets the TTL field
   `keptUntilMs` (its keep time): it reads as missing once past, and `purge()` removes it with
   `expire()` of the layer (file-t161). An abandoned upload (`uploading` or `completing` past its
@@ -167,12 +167,12 @@ repository's own.
   of up to 1000 chunk records is one read; a larger one is read a page at a time and checked
   against the layer's `count`, read again up to three times while they differ. The two races of the database are the layer's too: `ensure()` of two
   pods at once (PostgreSQL's catalog) runs again (file-t162), and an `insertIfAbsent` stopped by a
-  MySQL deadlock reads again. The store reads the entity store's collection nowhere.
+  MySQL deadlock reads again. The store reads the record store's collection nowhere.
 - **Chunk size.** A chunk is one record as base64: `maxChunkBytes` fits the largest record of the
-  entity store's database (64 MiB PostgreSQL, SQL Server and Oracle; 16 MiB MySQL, MongoDB and
+  record store's database (64 MiB PostgreSQL, SQL Server and Oracle; 16 MiB MySQL, MongoDB and
   memory; 20 MB Couchbase; 2 MiB Cosmos DB; 1 MiB Firestore; 400 KiB DynamoDB), less 4 KiB, times
   3/4. SQLite, TiDB, CockroachDB, YugabyteDB and MariaDB, which the SQL store ran on, have no
-  entity store yet; they come back when entity-mono adds an adapter.
+  record store yet; they come back when entity-mono adds an adapter.
 - **Not a lock (todo lock-2).** The completion claim (`claimedUntilMs`) is a lease, but it is a
   write of the upload's own record at its revision: the state `completing` and the claim must
   change together, so an append and a termination see them at once. A lock of `@leyyo/lock` would
@@ -358,7 +358,7 @@ range?)` for downloads through the service (`hasContent`), `replace(id, content,
 - `@leyyo/entity` never imports `@leyyo/file`: it reads `fileHooks` on `globalThis` and calls a
   hook by its shape (`EntityFileHook`), so an application without files installs nothing more.
   An entity with file fields and no hook attached stops the start
-  (`leyyo.entity.file-hook-missing`, `EntityStoreHost`).
+  (`leyyo.entity.file-hook-missing`, `RecordStoreHost`).
 
 ## Downloads, archives and exports (2026-11-27)
 

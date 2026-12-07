@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { ConflictError, DeveloperError } from '@leyyo/core';
-import { StoreMissingError, type StoreValue } from '@leyyo/entity';
 import {
   RECORD_MAX_LIMIT,
   RecordCollection,
   RecordConflictError,
+  StoreMissingError,
+  type StoreValue,
   type SystemRecord,
-} from '@leyyo/entity-records';
+} from '@leyyo/record';
 import type {
   ChunkPart,
   ChunkWrite,
@@ -100,13 +101,13 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
   }
 
   /**
-   * Finds the entity store and checks that it gives a clock and `expire` (the TTL of the done
+   * Finds the record store and checks that it gives a clock and `expire` (the TTL of the done
    * uploads); with `shouldCreateCollections`, creates the collections first. `start()` of each
    * collection makes it where `schemaSteps.isOnStart()` of `@leyyo/core` says so (development and
    * test) and checks that it and its indexes exist, so in staging and production the start stops
    * until `leyyo run core.schema` made them.
-   * @throws {DeveloperError} `leyyo.entity.records.missing-collection`,
-   * `leyyo.entity.store.not-found`, `leyyo.entity.store.no-capability`.
+   * @throws {DeveloperError} `leyyo.record.missing-collection`,
+   * `leyyo.record.store.not-found`, `leyyo.record.store.no-capability`.
    */
   async open(): Promise<void> {
     // The schema first: the start checks that the collections and their indexes exist.
@@ -408,10 +409,10 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 }
 
 /**
- * A new store of chunked uploads on the system records of an entity store:
+ * A new store of chunked uploads on the system records of a record store:
  * `ChunkedUploader.create().store(recordsChunkStore({ store: 'main' })).attach()`.
  * @throws {DeveloperError} `leyyo.file.chunked.records.invalid-chunk-size` for a wrong
- * `maxChunkBytes`; `leyyo.entity.records.invalid-name` for a configured table prefix that makes
+ * `maxChunkBytes`; `leyyo.record.invalid-name` for a configured table prefix that makes
  * a name too long (at the first use).
  */
 export function recordsChunkStore(options: RecordsChunkStoreOptions = {}): RecordsChunkStore {

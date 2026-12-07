@@ -55,10 +55,10 @@ const chunkCount = (store: RecordsChunkStore, id: string): Promise<number> =>
     isConsistent: true,
   });
 
-/** Two opened stores on one entity store, as two pods of a service see it. */
+/** Two opened stores on one record store, as two pods of a service see it. */
 type Pods = () => Promise<readonly [RecordsChunkStore, RecordsChunkStore]>;
 
-/** The tests of a store that every entity store runs, on two pods of one entity store. */
+/** The tests of a store that every record store runs, on two pods of one record store. */
 export function sharedStoreScenarios(label: string, pods: Pods): void {
   describe(`records chunk store, shared (${label})`, () => {
     twoPodsTest(pods);

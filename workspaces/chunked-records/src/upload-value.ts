@@ -1,4 +1,4 @@
-import type { StoreValue } from '@leyyo/entity';
+import type { StoreValue } from '@leyyo/record';
 import type {
   ChunkedUploadAnswer,
   ChunkedUploadMultipart,

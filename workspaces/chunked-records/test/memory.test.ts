@@ -1,14 +1,14 @@
 import { afterAll } from 'vitest';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
-import { entityStores } from '@leyyo/entity';
-import { MemoryEntityStore } from '@leyyo/entity/testing';
+import { recordStores } from '@leyyo/record';
+import { MemoryRecordStore } from '@leyyo/record/testing';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { recordsChunkStore } from '@leyyo/file-chunked-records';
 import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
-// The shared suite over HTTP on the memory entity store; one entity store per uploader.
+// The shared suite over HTTP on the memory record store; one record store per uploader.
 let count = 0;
 
 afterAll(async () => {
@@ -16,17 +16,17 @@ afterAll(async () => {
     await bucket.close();
   }
   buckets.$testReset();
-  entityStores.$testReset();
+  recordStores.$testReset();
 });
 
 const server = () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
 
-/** An uploader on the records of a new memory entity store; `main` takes a bucket when asked. */
+/** An uploader on the records of a new memory record store; `main` takes a bucket when asked. */
 const uploaderOn =
   (hasBucket: boolean) =>
   async (name: string, options: ChunkedUploaderOptions): Promise<ChunkedUploader> => {
     count++;
-    const entity = MemoryEntityStore.create(`chunked-${String(count)}`).attach();
+    const entity = MemoryRecordStore.create(`chunked-${String(count)}`).attach();
     await entity.connect();
     const setup = ChunkedUploader.create(name)
       .store(recordsChunkStore({ store: entity.name, shouldCreateCollections: true }))
