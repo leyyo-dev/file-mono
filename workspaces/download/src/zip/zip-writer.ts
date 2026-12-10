@@ -67,7 +67,7 @@ export interface ZipWriter {
    * The bytes of an archive of the entries, in their order; the next entry is read only when the
    * reader took the bytes of the one before.
    * @throws {DeveloperError} `leyyo.file.download.zip-name` for an empty, too long or repeated
-   * name.
+   * name, or one that is not a relative path (`../x`, `/x`, `C:x`, `a\\b`: zip slip).
    * @throws {ZipEntrySizeError} when an entry's content is not of its `sizeBytes`, or passes 4 GiB
    * with `zip64: 'never'`.
    */
@@ -142,7 +142,27 @@ class ZipWriterImpl implements ZipWriter {
     };
   }
 
-  /** The UTF-8 bytes of a name, checked. */
+  /**
+   * Whether a name is a relative POSIX path: segments split by `/`, none empty, `.` or `..`, no
+   * backslash, no drive (`C:`), no control character.
+   */
+  private _isSafe(name: string): boolean {
+    if (name.includes('\\') || /^[a-zA-Z]:/.test(name)) {
+      return false;
+    }
+    for (const char of name) {
+      const code = char.charCodeAt(0);
+      if (code < 0x20 || code === 0x7f) {
+        return false;
+      }
+    }
+    return name.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+  }
+
+  /**
+   * The UTF-8 bytes of a name, checked: a relative POSIX path, so a client that unpacks the archive
+   * never writes outside its folder (zip slip, file-174).
+   */
   private _name(name: string, seen: Set<string>): Uint8Array {
     const bytes = new TextEncoder().encode(name);
     if (name === '' || bytes.length > MAX_NAME_BYTES || seen.has(name)) {
@@ -153,6 +173,17 @@ class ZipWriterImpl implements ZipWriter {
           name: name.slice(0, 80),
           hint: 'An archive needs a name per entry, unique, of at most 65,535 bytes.',
           fix: 'Name each entry once; fileNames.unique of @leyyo/file makes a repeated name unique.',
+        },
+      );
+    }
+    if (!this._isSafe(name)) {
+      throw new DeveloperError(
+        'leyyo.file.download.zip-name',
+        `An entry of a zip is named "${name.slice(0, 80)}": not a relative path inside the archive`,
+        {
+          name: name.slice(0, 80),
+          hint: 'A name with "..", a leading "/", a drive ("C:"), a backslash, an empty segment or a control character lets a client that unpacks the archive write outside its folder (zip slip).',
+          fix: 'Use a relative path of "/"-separated segments (photos/a.png); a name made from user input goes through fileNames of @leyyo/file first.',
         },
       );
     }

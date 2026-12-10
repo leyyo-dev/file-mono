@@ -169,6 +169,10 @@ const bytes = zipWriter.write([
 Store only, UTF-8 names, CRC-32 of `node:zlib`, data descriptors; ZIP64 for an entry of unknown
 size or over 4 GiB and an archive past 4 GiB or 65,535 entries (`zip64: 'never'` refuses them).
 An entry whose content is not of its `sizeBytes` fails the archive (`ZipEntrySizeError`).
+An entry name is a relative path of `/`-separated segments (`photos/a.png`); `../x`, `/x`, `C:x`,
+`a\\b`, an empty segment or a control character is refused (`leyyo.file.download.zip-name`), so a
+client that unpacks the archive never writes outside its folder (zip slip). A name made from user
+input goes through `fileNames` of `@leyyo/file` first.
 `zipReader` of `@leyyo/file-download/testing` reads an archive back in tests.
 
 ## Errors

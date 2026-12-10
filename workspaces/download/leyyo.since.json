@@ -1,0 +1,5 @@
+{
+  "leyyo.file.download.DownloadContentMismatchError": "2.0.0",
+  "leyyo.file.download.DownloadNotFoundError": "2.0.0",
+  "leyyo.file.download.ZipEntrySizeError": "2.0.0"
+}

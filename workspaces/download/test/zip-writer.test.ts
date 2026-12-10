@@ -72,4 +72,33 @@ describe('zipWriter', () => {
     );
     await assert.rejects(archive([{ name: '', content: chunks() }]), DeveloperError);
   });
+
+  test('[file-t235] refuses a name that is not a relative path inside the archive (zip slip)', async () => {
+    for (const name of [
+      '../x',
+      'a/../../x',
+      '/etc/x',
+      'C:x',
+      'c:/x',
+      'a\\b',
+      './x',
+      'a//b',
+      'a/',
+      'a\u0000b',
+    ]) {
+      await assert.rejects(
+        archive([{ name, content: chunks('1') }]),
+        (e: unknown) =>
+          e instanceof DeveloperError &&
+          e.code === 'leyyo.file.download.zip-name' &&
+          e.message.includes('not a relative path'),
+        name,
+      );
+    }
+    const read = await archive([
+      { name: 'photos/a.png', content: chunks('1') },
+      { name: 'a..b.txt', content: chunks('2') },
+    ]);
+    assert.ok(read.length > 0);
+  });
 });
