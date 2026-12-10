@@ -81,7 +81,8 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/file-chunked/testing
   `@leyyo/bucket/testing`) it also runs the native parts: parts written while the chunks arrive, a
   failed handler and the repeat of the last chunk, termination, a lost multipart upload and the
   sweep; elsewhere those tests pass without running.
-- `chunkStoreSuite`: the calls of a store for native parts (`multipart` of a record,
+- `chunkStoreSuite`: the fenced completion (`claim`, `renewClaim`, `settleCompletion`,
+  `removeInactive`, `expired`) and the calls of a store for native parts (`multipart` of a record,
   `markAssembled`, `keepPart`, `parts`, `chunks(id, fromBytes)`, the parts dropped by `finish` and
   `remove`); once per store.
 

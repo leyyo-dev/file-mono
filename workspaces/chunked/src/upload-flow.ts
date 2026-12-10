@@ -18,8 +18,10 @@ import {
   type HttpResponseControl,
 } from '@leyyo/server';
 import { answerKeeper } from './answer-keeper.ts';
+import { claimKeeper } from './claim-keeper.ts';
 import { chunkAssembler, type AssemblyTarget, type Written } from './assembler.ts';
 import { partCutter } from './part-cutter.ts';
+import type { ChunkedFile } from './chunked-file.ts';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedRoute } from './chunked-upload.ts';
 import { chunkedUploaders, type ChunkedUploader } from './chunked-uploader.ts';
@@ -255,9 +257,25 @@ class UploadFlow {
     parseInput(input, declared);
   }
 
-  /** `HEAD` (and `GET`): where the upload stands. */
+  /**
+   * `HEAD` (and `GET`): where the upload stands. An upload whose every byte arrived but whose
+   * completion never ran or failed (a 504 of the last chunk, a pod that died) is completed here
+   * first, so a full `Upload-Offset` always means the file exists and the handler ran: a client
+   * that reads a full offset as done sends nothing more (file-213). A completion running in
+   * another call is left to it; a failed one answers its error, so the client tries again.
+   */
   private async _head(call: Call): Promise<unknown> {
-    const record = await this._find(call);
+    let record = await this._find(call);
+    if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
+      try {
+        await this._complete(call, record);
+      } catch (e) {
+        if (!(e instanceof ChunkedUploadBusyError)) {
+          throw e;
+        }
+      }
+      record = await this._find(call);
+    }
     const { response } = call;
     response.setStatus(200);
     response.setHeader('Cache-Control', 'no-store');
@@ -471,17 +489,27 @@ class UploadFlow {
           e instanceof ValidationError;
         throw e;
       }
-      if ((await uploader.store.find(record.id))?.completionClaim !== claim) {
+      // The claim is moved a lease on before the save and the handler; lost, another call has it.
+      if (!(await claimKeeper.renew(uploader, record.id, claim))) {
         throw new ChunkedUploadBusyError();
       }
-      const lookup = await this._save(call, record, written, storedType);
-      const file = chunkAssembler.fileOf(call, record, written, {
-        probe,
-        checked,
-        ...(lookup === undefined ? {} : { lookup }),
-      });
-      call.ctx.$leyyo.setInput(file);
-      const answer = await call.handler();
+      // The save and the handler make no progress the deadline sees: a timer keeps the claim.
+      const release = claimKeeper.hold(uploader, record.id, claim);
+      let lookup: FileLookup | undefined;
+      let file: ChunkedFile;
+      let answer: unknown;
+      try {
+        lookup = await this._save(call, record, written, storedType);
+        file = chunkAssembler.fileOf(call, record, written, {
+          probe,
+          checked,
+          ...(lookup === undefined ? {} : { lookup }),
+        });
+        call.ctx.$leyyo.setInput(file);
+        answer = await call.handler();
+      } finally {
+        release();
+      }
       // With a file hook a handler that returns nothing answers the lookup of the new file.
       const result = answer === undefined ? lookup : answer;
       const status = result === undefined ? 204 : 200;
@@ -515,9 +543,14 @@ class UploadFlow {
           await partCutter.discard(uploader, now, written?.isNative === true);
         }
       } else {
-        mayDeleteObject = await uploader.store.settleCompletion(record.id, claim, {
-          kind: 'release',
-        });
+        // What was written goes while the claim is still held, before the upload is given back:
+        // a retry that claims it after the release may write the same key.
+        if (written !== undefined) {
+          const isHeld = await claimKeeper.renew(uploader, record.id, claim).catch(() => false);
+          await chunkAssembler.cleanUp(call, written, !isHeld);
+          written = undefined;
+        }
+        await uploader.store.settleCompletion(record.id, claim, { kind: 'release' });
       }
       throw e;
     } finally {

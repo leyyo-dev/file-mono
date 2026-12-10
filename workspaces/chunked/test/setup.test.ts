@@ -1,6 +1,6 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { backgroundWork, DeveloperError, provider } from '@leyyo/core';
+import { backgroundWork, config, DeveloperError, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { buckets } from '@leyyo/bucket';
@@ -15,6 +15,7 @@ import {
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 
 afterEach(() => {
+  config.$testReset();
   chunkedUploaders.$testReset();
   backgroundWork.$testReset();
   provider.$testClear('http-server');
@@ -155,6 +156,27 @@ describe('the start checks of @ChunkedUpload', () => {
 });
 
 describe('the sweep of an uploader', () => {
+  test('[file-t217] the memory store of the tests refuses to open in production', async () => {
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' })] });
+    ChunkedUploader.create().store(memoryChunkStore()).attach();
+    assert.equal(
+      keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
+      'leyyo.file.chunked.memory-in-production',
+    );
+  });
+
+  test('[file-t222] a store without a call of the fenced completion (renewClaim) stops the start', async () => {
+    const store = memoryChunkStore();
+    const old: ChunkStore = Object.assign(Object.create(store) as ChunkStore, {
+      renewClaim: undefined,
+    });
+    const uploader = ChunkedUploader.create('old-store').store(old).attach();
+    const error = await testTool.rejectionOf(uploader.open());
+    assert.equal(keyOf(error), 'leyyo.file.chunked.store-completion-unsupported');
+    assert.ok(error instanceof DeveloperError);
+    assert.deepEqual(error.params['missing'], ['renewClaim']);
+  });
+
   test('[file-t133] a running sweep is deferred work of backgroundWork, so the stop waits for it', async () => {
     const store = memoryChunkStore();
     let calls = 0;

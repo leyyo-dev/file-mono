@@ -2,7 +2,8 @@ import { strict as assert } from 'node:assert';
 import { test, vi } from 'vitest';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
-import { ServiceUnavailableError } from '@leyyo/core';
+import { DeveloperError, ServiceUnavailableError } from '@leyyo/core';
+import { testTool } from '@leyyo/core/testing';
 import { chunkAssembler, type AssemblyTarget } from '../src/assembler.ts';
 import { ChunkedUploader, ChunkedUploadStalledError, chunkedUploaders } from '@leyyo/file-chunked';
 import { partCutter } from '../src/part-cutter.ts';
@@ -338,4 +339,125 @@ test('[file-t204] multipart probing cancels an oversized range response after it
   assert.equal(result.sizeBytes, 8);
   assert.equal(cancel.mock.calls.length, 1);
   assert.equal(body.locked, false);
+});
+
+/** An upload of 3 bytes with native parts of 3 bytes in a memory store, its bytes appended. */
+const nativeUploadOf = async (
+  id: string,
+): Promise<{
+  readonly store: ReturnType<typeof memoryChunkStore>;
+  readonly record: ChunkedUploadRecord;
+}> => {
+  const store = memoryChunkStore();
+  const record: ChunkedUploadRecord = {
+    id,
+    uploader: 'main',
+    route: 'Files.upload',
+    callerKey: 'caller',
+    lengthBytes: 3,
+    offsetBytes: 0,
+    metadata: {},
+    state: 'uploading',
+    createdAtMs: 0,
+    expiresAtMs: 10_000,
+    multipart: { key: id, uploadId: 'native', partBytes: 3 },
+  };
+  await store.create(record);
+  const isAppended = await store.append(id, {
+    startBytes: 0,
+    bytes: new Uint8Array([1, 2, 3]),
+    digest: 'd',
+    expiresAtMs: 10_000,
+  });
+  assert.equal(isAppended, true);
+  const uploaded = await store.find(id);
+  assert.ok(uploaded);
+  return { store, record: uploaded };
+};
+
+test('[file-t221] a store whose markAssembled answers nothing stops the completion with a developer error, never a 423', async () => {
+  const { store, record } = await nativeUploadOf('void-mark');
+  Object.defineProperty(store, 'markAssembled', { value: () => Promise.resolve(undefined) });
+  assert.equal(await store.claim(record.id, 0, 100, 'final'), true);
+  const claimed = await store.find(record.id);
+  assert.ok(claimed?.multipart);
+  const uploader = {
+    name: 'main',
+    store,
+    target: { putPart: () => Promise.resolve({ partNumber: 1, etag: 'e', sizeBytes: 3 }) },
+    settings: { completionLeaseMs: 1_000 },
+  } as unknown as ChunkedUploader;
+  const deadline = new StallDeadline(1_000);
+  try {
+    await assert.rejects(
+      partCutter.assemble(uploader, claimed, claimed.multipart, { headBytes: 3, deadline }),
+      (e: unknown) =>
+        e instanceof DeveloperError && e.code === 'leyyo.file.chunked.store-answer-not-boolean',
+    );
+  } finally {
+    deadline.stop();
+  }
+});
+
+test('[file-t224] a part write left behind at a stall is waited for before the same part is written again', async () => {
+  const { store, record } = await nativeUploadOf('late-part');
+  assert.ok(record.multipart);
+  const parts = store.parts.bind(store);
+  let partReads = 0;
+  Object.defineProperty(store, 'parts', {
+    value: (id: string) => {
+      partReads++;
+      return parts(id);
+    },
+  });
+  const events: string[] = [];
+  const late = Promise.withResolvers<undefined>();
+  const write = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      events.push('first write');
+      await late.promise;
+      events.push('first write landed');
+      return { partNumber: 1, etag: 'late', sizeBytes: 3 };
+    })
+    .mockImplementation(() => {
+      events.push('second write');
+      return Promise.resolve({ partNumber: 1, etag: 'current', sizeBytes: 3 });
+    });
+  const uploader = {
+    name: 'main',
+    store,
+    target: { putPart: write },
+    settings: { completionLeaseMs: 60_000 },
+  } as unknown as ChunkedUploader;
+  const first = new StallDeadline(60_000);
+  const cutting = partCutter.cut(uploader, record, record.multipart, {
+    isLast: false,
+    deadline: first,
+  });
+  const failed = assert.rejects(cutting, (e: unknown) => e instanceof ChunkedUploadStalledError);
+  await testTool.until(() => events.length === 1);
+  // The write is left behind, as at a stall.
+  first.cancel(new ChunkedUploadStalledError({ stallMs: 60_000 }));
+  await failed;
+  const second = new StallDeadline(60_000);
+  try {
+    const again = partCutter.cut(uploader, record, record.multipart, {
+      isLast: false,
+      deadline: second,
+    });
+    // The second cut reads the part (two reads of the kept parts each), then waits: it never
+    // writes over the late write.
+    await testTool.until(() => partReads === 4);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ['first write']);
+    late.resolve(undefined);
+    const kept = await again;
+    assert.deepEqual(events, ['first write', 'first write landed', 'second write']);
+    assert.equal(kept[0]?.etag, 'current');
+  } finally {
+    first.stop();
+    second.stop();
+    late.resolve(undefined);
+  }
 });

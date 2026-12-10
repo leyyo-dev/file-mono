@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-10)
+
+file: renew the completion claim while saving, HEAD completes an upload stuck at full offset, memory chunk store refused in production, content sniff of @leyyo/file-probe, cut chunks documented
+
 ## 0.1.10 (2026-12-10)
 
 File: per-stall completion deadline, stalled and corrupt upload errors, fenced multipart ownership

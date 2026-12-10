@@ -159,6 +159,30 @@ export function chunkStoreSuite(label: string, setup: ChunkStoreSuiteSetup): voi
       assert.equal((await store.find(upload.id))?.answer?.status, 204);
     });
 
+    test("[file-t218] renewClaim moves only the live holder's claim on; a lost or settled claim cannot renew", async () => {
+      const store = await opened();
+      const upload = recordOf(2);
+      await store.create(upload);
+      await appendAll(store, upload, [2]);
+      const now = upload.createdAtMs;
+      assert.equal(await store.renewClaim(upload.id, 'holder', now + 500), false);
+      assert.equal(await store.claim(upload.id, now, now + 100, 'holder'), true);
+      assert.equal(await store.renewClaim(upload.id, 'other', now + 500), false);
+      assert.equal(await store.renewClaim(upload.id, 'holder', now + 500), true);
+      assert.equal((await store.find(upload.id))?.claimedUntilMs, now + 500);
+      // Past the first lease the renewed claim still holds: no takeover, no removal.
+      assert.equal(await store.claim(upload.id, now + 200, now + 300, 'intruder'), false);
+      assert.equal(await store.removeInactive(upload.id, now + 200), undefined);
+      assert.equal((await store.find(upload.id))?.completionClaim, 'holder');
+      // Once it ran out another call takes it; the old holder can no longer renew it.
+      assert.equal(await store.claim(upload.id, now + 501, now + 600, 'next'), true);
+      assert.equal(await store.renewClaim(upload.id, 'holder', now + 900), false);
+      assert.equal(await store.settleCompletion(upload.id, 'next', { kind: 'release' }), true);
+      assert.equal(await store.renewClaim(upload.id, 'next', now + 900), false);
+      assert.equal(await store.renewClaim(`${upload.id}-missing`, 'next', now + 900), false);
+      await store.remove(upload.id);
+    });
+
     test('[file-t143] a record keeps its multipart upload, marked assembled on its own; one without has none', async () => {
       const store = await opened();
       const plain = recordOf(10);

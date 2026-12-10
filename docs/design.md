@@ -201,6 +201,30 @@ repository's own.
 - A chunk larger than `chunkSizeBytes` is refused (413) instead of stored in part; tus-js-client
   must be given a `chunkSize`.
 
+### A cut chunk keeps what arrived (file-228, 2026-12-10)
+
+A `PATCH` whose body is cut (the client went, the server cut a stalled request) used to fail in
+the HTTP server's body reader, so the route never ran and the whole chunk was sent again. Like
+tus's own servers ("store as much of the received data as possible"), the bytes that arrived now
+count: `readBody` of `@leyyo/server` hands a cut `application/offset+octet-stream` body to its route
+with the bytes received before the cut (server-t553, server-t554), and the flow appends them as it
+appends any chunk. Nothing in the flow tells a cut chunk from a short one, and it needs not:
+
+- The boundary is the last byte the server received; a socket gives whole bytes, in order, so
+  nothing past it is guessed. `append` is the same atomic step at `Upload-Offset` as for a whole
+  chunk, so a cut chunk racing another call, a claimed (`completing`) or a settled upload writes
+  nothing, and no completion claim or lease is touched; a cut chunk never reaches the declared
+  length (it is shorter than its `Content-Length`), so it never starts a completion.
+- `HEAD` reports the moved offset; the client resumes from there. Its last-chunk digest is that
+  of the bytes kept, so a resend of the whole chunk at the old offset is a 409, as tus asks
+  (the client reads `HEAD` and sends the rest).
+- Every store keeps any number of bytes: the chunks stay in the chunk store until the native parts
+  (`partCutter`) cut whole parts of `partBytes` from them, so the bucket's minimum part size
+  never meets a cut chunk; the completion's length checks (`ChunkedUploadCorruptError`) see one
+  more, shorter chunk.
+- It needs a `@leyyo/server` with the change (the release after 2.0.78); an older one drops the
+  cut chunk whole, as before. Function platforms get a body whole and never see a cut.
+
 ### Extension points (`prd.2.3`)
 
 - `ChunkStore`: a store of another database implements it and runs `chunkedUploadSuite` and
@@ -254,6 +278,14 @@ lookup? }`, where the file went but never its bytes (`bytes`, `path` die with th
   it never holds the upload's writer slot of the pod; its late write may still land (see the
   cursor check of the part cutter). Stored bytes that do not add up to the length are
   `ChunkedUploadCorruptError` (409) and end the upload like a lost part.
+- The completion claim is renewed by progress (2026-12-10): `StallDeadline` renews it through
+  `ChunkStore.renewClaim` (fenced by the claim's token) at most every third of the lease, and the
+  completion renews it once more before the save and the handler; before, `claimedUntilMs` was set
+  once, so an assembly longer than the lease was taken over by a retry or a `HEAD` and a
+  termination could remove an upload still completing. A failed handler deletes its object
+  before it releases the claim. The path and bucket forms check the length like the buffer form.
+  A part write left behind at a stall is waited for (half the lease) before its number is written
+  again on the pod; across pods a late write may still land.
 - A chunk is read from `rawBody` first (the bytes as sent), else the body as bytes, an
   `ArrayBuffer` or a text: a server that took the body for text (the in-memory server given
   `rawBody` only) no longer hands over 0 bytes.
@@ -271,6 +303,12 @@ SVG from its start, by a linear scan with a 4096-byte cap since the former expre
 backtracked exponentially on about 300 bytes of comments, 20-10), the stored type
 (`storedType`: the detected type, a declaration it contradicts refused), the image size from the header (`image-size`, chosen over `sharp` for having
 no native library) and the video duration through ffprobe (from the image of the application).
+`sniff(head, declared)` answers the same rule as `storedType` without throwing (`{ detected,
+isMatch }`), for the HTTP server: importing the package keeps `fileProber` on `globalThis` under
+`FILE_PROBER_KEY`, where `@leyyo/server` finds it (the server never depends on this package, as it
+finds `@leyyo/protect`) and checks the content of each file of an `@Upload({ types })` field, so a
+program sent as `image/png` to a plain form route is refused (file-215, 2026-12-10; file-t229,
+file-t230, server-t551). Without the import the server warns of each such route once at start.
 The probe fills a `FileProbe`; the same validators check it as they check what the client declared
 at the start, so a rule is written once and runs at both stages. The upload flow (sessions,
 chunks, idempotency) is `@leyyo/file-chunked`.

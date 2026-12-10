@@ -75,6 +75,17 @@ export interface ProbeSource {
   location?: string;
 }
 
+/**
+ * What `fileProber.sniff` read of a file against the media type its client declared: the type of
+ * its content and whether that content fits the declared type (`storedType` takes it).
+ */
+export interface ContentSniff {
+  /** The type `mediaType` read from the content; `application/octet-stream` when unknown. */
+  readonly detected: string;
+  /** Whether the content fits the declared type; `false` where `storedType` would refuse it. */
+  readonly isMatch: boolean;
+}
+
 /** Options of `fileProber.check`. */
 export interface ProbeCheckOptions extends VideoProbeOptions {
   /** The scanner of `@IsVirusFree`; `scanners` of `@leyyo/scanner` by default. */
@@ -118,6 +129,15 @@ export interface FileProber {
    * @throws {FileTypeMismatchError} 422 when the content contradicts the declaration.
    */
   storedType(declared: string | undefined, detected: string): string;
+  /**
+   * Reads the type of a file from its first bytes and tells whether it fits the type its client
+   * declared, by the rule of `storedType`, without throwing: a program sent as `image/png` is no
+   * match. The HTTP server of `@leyyo/server` calls it (through `FILE_PROBER_KEY`) on every file
+   * of an `@Upload({ types })` field (file-t229).
+   * @param head - The first bytes of the file (`headBytes`), or all of it when it is smaller.
+   * @param declared - The media type its client declared.
+   */
+  sniff(head: Uint8Array, declared: string | undefined): Promise<ContentSniff>;
   /** The media type and, for an image, its size, as `FileProbe` for the validators of `@leyyo/file-upload`. */
   probe(head: Uint8Array, sizeBytes: number): Promise<FileProbe>;
   /**

@@ -14,6 +14,7 @@ import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
+import { claimKeeper } from './claim-keeper.ts';
 import { partCutter } from './part-cutter.ts';
 import { StallDeadline } from './stall-deadline.ts';
 import type { ChunkedUploadRecord } from './store.ts';
@@ -65,7 +66,7 @@ class ChunkAssembler {
   ): Promise<Written> {
     const multipart = record.multipart;
     if (multipart !== undefined && target.form === 'bucket') {
-      const deadline = this._deadline(target);
+      const deadline = this._deadline(target, record);
       try {
         const object = await deadline.bound(
           partCutter.assemble(target.uploader, record, multipart, { headBytes, deadline }),
@@ -80,11 +81,11 @@ class ChunkAssembler {
     }
     const chunks = target.uploader.store.chunks(record.id);
     if (target.form === 'buffer') {
-      return this._toBuffer(target, chunks, record.lengthBytes, headBytes);
+      return this._toBuffer(target, record, chunks, headBytes);
     }
     const head = new HeadKeeper(headBytes);
     if (target.form === 'path') {
-      return this._toFile(target, head, chunks);
+      return this._toFile(target, record, head, chunks);
     }
     return this._toBucket(target, record, head, chunks);
   }
@@ -114,21 +115,21 @@ class ChunkAssembler {
     }
     if (written.path !== undefined) {
       const path = written.path;
-      return { content: () => fileChunks(path), location: path };
+      return { content: () => this._fileChunks(path), location: path };
     }
     const key = written.key ?? '';
     const bucket = target.uploader.target;
-    return { content: () => bucketChunks(bucket, key) };
+    return { content: () => this._bucketChunks(bucket, key) };
   }
 
   /** The whole content as a stream, for `save` of a file hook. */
   contentOf(target: AssemblyTarget, written: Written): AsyncIterable<Uint8Array> {
     if (written.path !== undefined) {
-      return fileChunks(written.path);
+      return this._fileChunks(written.path);
     }
     const bytes = written.bytes;
     if (bytes === undefined) {
-      return bucketChunks(target.uploader.target, written.key ?? '');
+      return this._bucketChunks(target.uploader.target, written.key ?? '');
     }
     return (async function* whole(): AsyncGenerator<Uint8Array> {
       yield await Promise.resolve(bytes);
@@ -200,10 +201,11 @@ class ChunkAssembler {
   /** Fills one destination buffer without retaining or concatenating the uploaded chunks. */
   private async _toBuffer(
     target: AssemblyTarget,
+    record: ChunkedUploadRecord,
     chunks: AsyncIterable<Uint8Array>,
-    lengthBytes: number,
     headBytes: number,
   ): Promise<Written> {
+    const { lengthBytes } = record;
     if (!Number.isSafeInteger(lengthBytes) || lengthBytes < 0) {
       throw new ChunkedUploadCorruptError({ lengthBytes });
     }
@@ -212,7 +214,7 @@ class ChunkAssembler {
     }
     const bytes = new Uint8Array(lengthBytes);
     const iterator = chunks[Symbol.asyncIterator]();
-    const deadline = this._deadline(target);
+    const deadline = this._deadline(target, record);
     let offset = 0;
     try {
       for (;;) {
@@ -241,15 +243,21 @@ class ChunkAssembler {
     }
   }
 
-  /** Writes the chunks into a new temp file of mode 0600 with a random name. */
+  /**
+   * Writes the chunks into a new temp file of mode 0600 with a random name.
+   * @throws {ChunkedUploadCorruptError} 409 when the chunks do not add up to the length; the file
+   * is removed.
+   */
   private async _toFile(
     target: AssemblyTarget,
+    record: ChunkedUploadRecord,
     head: HeadKeeper,
     chunks: AsyncIterable<Uint8Array>,
   ): Promise<Written> {
+    const { lengthBytes } = record;
     const dir = target.uploader.settings.tempDir;
     const path = join(dir, `${randomBytes(18).toString('base64url')}.part`);
-    const deadline = this._deadline(target);
+    const deadline = this._deadline(target, record);
     let sizeBytes = 0;
     try {
       await deadline.bound(mkdir(dir, { recursive: true, mode: 0o700 }));
@@ -265,6 +273,9 @@ class ChunkAssembler {
       const source = async function* content(): AsyncGenerator<Uint8Array> {
         for await (const chunk of chunks) {
           deadline.signal.throwIfAborted();
+          if (chunk.length > lengthBytes - sizeBytes) {
+            throw new ChunkedUploadCorruptError({ lengthBytes });
+          }
           head.add(chunk);
           sizeBytes += chunk.length;
           deadline.renew();
@@ -277,6 +288,9 @@ class ChunkAssembler {
         });
         // The destination may fail while an input iterator refuses to return.
         await deadline.bound(Promise.all([written, pumping]));
+        if (sizeBytes !== lengthBytes) {
+          throw new ChunkedUploadCorruptError({ lengthBytes });
+        }
       } catch (error) {
         deadline.cancel(error);
         out.destroy();
@@ -307,10 +321,17 @@ class ChunkAssembler {
 
   /**
    * The deadline of each stall of an assembly: the completion lease of the uploader, renewed by
-   * every chunk read or taken, so only a stall (never a slow, progressing upload) runs out.
+   * every chunk read or taken, so only a stall (never a slow, progressing upload) runs out. With
+   * the record of a claimed upload the progress renews its completion claim too.
    */
-  private _deadline(target: AssemblyTarget): StallDeadline {
-    return new StallDeadline(target.uploader.settings.completionLeaseMs);
+  private _deadline(target: AssemblyTarget, record?: ChunkedUploadRecord): StallDeadline {
+    const { uploader } = target;
+    return new StallDeadline(
+      uploader.settings.completionLeaseMs,
+      record === undefined
+        ? undefined
+        : claimKeeper.renewalOf(uploader, record.id, record.completionClaim),
+    );
   }
 
   /**
@@ -349,7 +370,8 @@ class ChunkAssembler {
    * with `fileProber.storedType` of the declared type and the type of its magic bytes, never with
    * the declaration alone.
    * @throws {FileTypeMismatchError} 422 when the content contradicts the declared type; nothing
-   * is put then.
+   * is put then. {ChunkedUploadCorruptError} 409 when the chunks do not add up to the length; the
+   * object is deleted.
    */
   private async _toBucket(
     target: AssemblyTarget,
@@ -363,8 +385,9 @@ class ChunkAssembler {
       metadata: record.metadata,
       owner: record.owner,
     });
+    const { lengthBytes } = record;
     const iterator = chunks[Symbol.asyncIterator]();
-    const deadline = this._deadline(target);
+    const deadline = this._deadline(target, record);
     const { signal } = deadline;
     let body: Readable | undefined;
     let sizeBytes = 0;
@@ -372,9 +395,15 @@ class ChunkAssembler {
       const early = await deadline.bound(this._readHead(iterator, head, deadline));
       const detected = await deadline.bound(fileProber.mediaType(head.bytes));
       const contentType = fileProber.storedType(this.declaredTypeOf(record.metadata), detected);
+      const count = (chunk: Uint8Array): void => {
+        if (chunk.length > lengthBytes - sizeBytes) {
+          throw new ChunkedUploadCorruptError({ lengthBytes });
+        }
+        sizeBytes += chunk.length;
+      };
       const source = async function* content(): AsyncGenerator<Uint8Array> {
         for (const chunk of early.chunks) {
-          sizeBytes += chunk.length;
+          count(chunk);
           deadline.renew();
           yield chunk;
         }
@@ -385,7 +414,7 @@ class ChunkAssembler {
         let item = await iterator.next();
         while (item.done !== true) {
           signal.throwIfAborted();
-          sizeBytes += item.value.length;
+          count(item.value);
           deadline.renew();
           yield item.value;
           item = await iterator.next();
@@ -396,6 +425,9 @@ class ChunkAssembler {
       const input = body;
       const putting = Promise.resolve().then(() => bucket.put(key, input, { contentType }));
       await deadline.bound(Promise.all([consumed, putting]));
+      if (sizeBytes !== lengthBytes) {
+        throw new ChunkedUploadCorruptError({ lengthBytes });
+      }
       return { head: head.bytes, sizeBytes, key };
     } catch (failure) {
       deadline.cancel(failure);
@@ -410,6 +442,26 @@ class ChunkAssembler {
       throw BaseError.cast(failure);
     } finally {
       deadline.stop();
+    }
+  }
+
+  /**
+   * The bytes of a file, as a stream of chunks.
+   * @yields {Uint8Array} The chunks of the file.
+   */
+  private async *_fileChunks(path: string): AsyncIterable<Uint8Array> {
+    for await (const chunk of createReadStream(path)) {
+      yield chunk as Uint8Array;
+    }
+  }
+
+  /**
+   * Opens a bucket object on demand; early iteration exit cancels its body.
+   * @yields {Uint8Array} The chunks of the object.
+   */
+  private async *_bucketChunks(bucket: BucketBase, key: string): AsyncIterable<Uint8Array> {
+    for await (const chunk of (await bucket.get(key)).body) {
+      yield chunk;
     }
   }
 
@@ -456,26 +508,6 @@ class HeadKeeper {
   /** The bytes kept. */
   get bytes(): Uint8Array {
     return new Uint8Array(Buffer.concat(this._parts));
-  }
-}
-
-/**
- * The bytes of a file, as a stream of chunks.
- * @yields {Uint8Array} The chunks of the file.
- */
-async function* fileChunks(path: string): AsyncIterable<Uint8Array> {
-  for await (const chunk of createReadStream(path)) {
-    yield chunk as Uint8Array;
-  }
-}
-
-/**
- * Opens a bucket object on demand; early iteration exit cancels its body.
- * @yields {Uint8Array} The chunks of the object.
- */
-async function* bucketChunks(bucket: BucketBase, key: string): AsyncIterable<Uint8Array> {
-  for await (const chunk of (await bucket.get(key)).body) {
-    yield chunk;
   }
 }
 

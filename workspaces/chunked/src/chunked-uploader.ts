@@ -71,6 +71,9 @@ const DEFAULTS: ChunkedUploaderSettings = {
   tempDir: join(tmpdir(), 'leyyo-chunked'),
 };
 
+/** The calls of a store that a fenced completion needs; `open` refuses a store without one. */
+const FENCED_CALLS = ['settleCompletion', 'renewClaim', 'markAssembled', 'removeInactive'] as const;
+
 /** The most uploads one sweep removes before it looks again. */
 const SWEEP_BATCH = 100;
 
@@ -221,8 +224,9 @@ export class ChunkedUploader {
    * Resolves the target bucket, opens the store, removes what expired and starts the timer of the
    * sweep. A second call does nothing.
    * @throws {DeveloperError} `leyyo.file.chunked.bucket-not-found`,
-   * `leyyo.file.chunked.bucket-wrong-kind`, `leyyo.file.chunked.bucket-missing`, and the errors of
-   * the store's `open`.
+   * `leyyo.file.chunked.bucket-wrong-kind`, `leyyo.file.chunked.bucket-missing`,
+   * `leyyo.file.chunked.store-completion-unsupported` (a store without a call of the fenced
+   * completion), and the errors of the store's `open`.
    */
   async open(): Promise<void> {
     if (this._isOpen) {
@@ -235,17 +239,18 @@ export class ChunkedUploader {
       this._hook = await this._resolveHook(this._hookRef);
     }
     const store: Partial<ChunkStore> = this.store;
-    if (
-      typeof store.settleCompletion !== 'function' ||
-      typeof store.removeInactive !== 'function'
-    ) {
+    // The calls of a fenced completion; their answers are checked where they are called
+    // (`renewClaim` and `markAssembled` must answer a boolean, never nothing).
+    const missing = FENCED_CALLS.filter((call) => typeof store[call] !== 'function');
+    if (missing.length > 0) {
       throw new DeveloperError(
         'leyyo.file.chunked.store-completion-unsupported',
         'The chunk store must support fenced completion',
         {
           uploader: this.name,
           store: this.store.name,
-          fix: 'Upgrade the chunk store or implement atomic settleCompletion and removeInactive operations.',
+          missing,
+          fix: 'Upgrade the chunk store or implement atomic settleCompletion, renewClaim, markAssembled and removeInactive operations, each answering a boolean (removeInactive the removed record).',
         },
       );
     }

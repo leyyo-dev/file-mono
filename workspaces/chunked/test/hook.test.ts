@@ -1,6 +1,13 @@
 import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, Field, Output, provider, type HandlerContext } from '@leyyo/core';
+import {
+  config,
+  Field,
+  GatewayTimeoutError,
+  Output,
+  provider,
+  type HandlerContext,
+} from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
@@ -30,6 +37,9 @@ class PhotoDto {
   name!: string;
 }
 
+/** The gate of the slow handler and how often it ran. */
+const slowHandler: { gate: Promise<void>; calls: number } = { gate: Promise.resolve(), calls: 0 };
+
 /** What the handlers got, by route. */
 const seen: { file?: ChunkedFile } = {};
 
@@ -58,6 +68,16 @@ class FileController {
     seen.file = file;
     ctx?.find(HTTP_RESPONSE)?.setCookie('session', 's-1', { httpOnly: true });
     return Promise.resolve({ name: file.name ?? '' });
+  }
+
+  /** Waits for the test before it answers: a handler longer than the completion lease. */
+  @ChunkedUpload({ path: '/slow', chunkSizeBytes: 65_536 })
+  @Output('unknown')
+  async slow(file: ChunkedFile): Promise<{ name: string }> {
+    seen.file = file;
+    slowHandler.calls++;
+    await slowHandler.gate;
+    return { name: file.name ?? '' };
   }
 
   /** Declares its output: only the answer of the completion is checked against it. */
@@ -251,6 +271,71 @@ describe('chunked uploads through a file hook', () => {
     assert.deepEqual(await repeat.json(), lookup);
     assert.equal(hook.calls.filter((c) => c.op === 'save').length, 1);
     testMatch.same(hook.ids, [lookup.id]);
+  });
+
+  test('[file-t216] a HEAD of an upload whose last chunk failed completes it, so a full offset means the file exists', async () => {
+    const hook = FileHookMemory.create().attach();
+    const base = await start(() => {
+      ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
+      return Promise.resolve();
+    });
+    const save = hook.save.bind(hook);
+    const failed = vi
+      .spyOn(hook, 'save')
+      .mockRejectedValueOnce(new GatewayTimeoutError())
+      .mockImplementation(save);
+    const { res, url } = await uploadAt(base, '/plain');
+    assert.equal(res.status, 504);
+    assert.equal(hook.ids.length, 0);
+    delete seen.file;
+    const head = await fetch(url, { method: 'HEAD', headers: tus });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('upload-offset'), String(PNG.length));
+    assert.equal(failed.mock.calls.length, 2);
+    assert.equal(hook.ids.length, 1);
+    assert.notEqual(seen.file, undefined);
+    // The completion's answer is kept: the last chunk again gets the lookup.
+    const repeat = await patchAt(url);
+    assert.equal(repeat.status, 200);
+    assert.equal(((await repeat.json()) as FileLookup).id, hook.ids[0]);
+  });
+
+  test('[file-t227] a handler that runs longer than the completion lease keeps the claim, so a removal meanwhile is refused (423)', async () => {
+    const hook = FileHookMemory.create().attach();
+    const base = await start(() => {
+      ChunkedUploader.create()
+        .store(memoryChunkStore())
+        .hook(hook)
+        .options({ completionLeaseMs: 150 })
+        .attach();
+      return Promise.resolve();
+    });
+    let open!: () => void;
+    slowHandler.calls = 0;
+    slowHandler.gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const created = await fetch(`${base}/slow`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': String(PNG.length) },
+    });
+    const url = new URL(created.headers.get('location') ?? '', base).toString();
+    const patching = patchAt(url);
+    await vi.waitFor(() => {
+      assert.equal(slowHandler.calls, 1);
+    });
+    // Three leases while the handler waits: without the renewal the claim ran out long ago.
+    await testTool.settle(450);
+    // A removal finds the claim held: it is refused (423), so the upload is not taken from the
+    // completion that still runs.
+    const removal = await fetch(url, { method: 'DELETE', headers: tus });
+    assert.equal(removal.status, 423);
+    assert.equal(slowHandler.calls, 1);
+    open();
+    const res = await patching;
+    assert.equal(res.status, 200);
+    assert.equal(slowHandler.calls, 1);
+    assert.equal(hook.ids.length, 1);
   });
 
   test('[file-t63] without a target the hook saves the temp file; a handler that answers keeps its answer', async () => {

@@ -1,6 +1,7 @@
-import type { BucketBase, BucketMultipart } from '@leyyo/bucket';
+import type { BucketBase, BucketMultipart, BucketPart } from '@leyyo/bucket';
 import { logger, ServiceUnavailableError } from '@leyyo/core';
 import type { ChunkedUploader } from './chunked-uploader.ts';
+import { claimKeeper } from './claim-keeper.ts';
 import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
 import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
 import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.error.ts';
@@ -35,6 +36,12 @@ class PartCutter {
     ChunkedUploader,
     Map<string, Promise<readonly ChunkPart[]>>
   >();
+  /**
+   * The part writes left behind at a stall that have not settled yet, by upload id and part
+   * number: a later cut of the pod waits for one before it writes that number again, so the late
+   * write never lands over the part (and the entity tag) kept in the store.
+   */
+  private readonly _lateWrites = new WeakMap<ChunkedUploader, Map<string, Promise<void>>>();
 
   private _openWrites(uploader: ChunkedUploader): Map<string, Promise<readonly ChunkPart[]>> {
     let writes = this._writes.get(uploader);
@@ -133,7 +140,9 @@ class PartCutter {
    * its chunks dropped; with `isLast` the rest too, as the last part. Gives every part, by number.
    * Each part read and written renews `deadline`; a read or a part write that stalls past it is
    * left behind and the cut fails with the deadline's reason (`putPart` takes no signal, so a late
-   * write of that part may still land; the cursor check below keeps it out of a later part).
+   * write of that part may still land; the cursor check below keeps it out of a later part, and a
+   * cut of the same pod waits for it, at most half the lease, before it writes that number again;
+   * a write still hung after that, or one of another pod, may still land over the part).
    */
   async cut(
     uploader: ChunkedUploader,
@@ -173,9 +182,13 @@ class PartCutter {
       if (reading.kind === 'failed') {
         throw reading.error;
       }
+      const partNumber = parts.length + 1;
+      await this._settleLate(uploader, `${record.id}:${String(partNumber)}`, deadline);
       signal.throwIfAborted();
-      const written = await deadline.bound(
-        uploader.target.putPart(upload, parts.length + 1, reading.bytes),
+      const written = await this._putPart(
+        uploader,
+        { upload, partNumber, bytes: reading.bytes, lateKey: `${record.id}:${String(partNumber)}` },
+        deadline,
       );
       signal.throwIfAborted();
       const part: ChunkPart = { ...written, endBytes: doneBytes + size };
@@ -234,7 +247,8 @@ class PartCutter {
     try {
       const parts = await this._finalCut(uploader, record, multipart, deadline);
       signal.throwIfAborted();
-      if (!(await uploader.store.markAssembled(record.id, record.completionClaim))) {
+      const marked: unknown = await uploader.store.markAssembled(record.id, record.completionClaim);
+      if (!claimKeeper.checked(uploader, 'markAssembled', marked)) {
         throw new ChunkedUploadBusyError();
       }
       signal.throwIfAborted();
@@ -303,6 +317,88 @@ class PartCutter {
         upload: record.id,
       });
     }
+  }
+
+  /**
+   * Writes a part, bound to the deadline; a write left behind at the stall is kept as a late write
+   * until it settles.
+   */
+  private async _putPart(
+    uploader: ChunkedUploader,
+    part: {
+      readonly upload: BucketMultipart;
+      readonly partNumber: number;
+      readonly bytes: Uint8Array;
+      readonly lateKey: string;
+    },
+    deadline: StallDeadline,
+  ): Promise<BucketPart> {
+    // A property: the callback below sets it.
+    const state: { isSettled: boolean } = { isSettled: false };
+    const putting = Promise.resolve()
+      .then(() => uploader.target.putPart(part.upload, part.partNumber, part.bytes))
+      .finally(() => {
+        state.isSettled = true;
+      });
+    try {
+      return await deadline.bound(putting);
+    } catch (e) {
+      if (!state.isSettled) {
+        this._keepLate(uploader, part.lateKey, putting);
+      }
+      throw e;
+    }
+  }
+
+  /** Keeps a part write left behind until it settles. */
+  private _keepLate(uploader: ChunkedUploader, key: string, putting: Promise<unknown>): void {
+    let late = this._lateWrites.get(uploader);
+    if (late === undefined) {
+      late = new Map();
+      this._lateWrites.set(uploader, late);
+    }
+    const writes = late;
+    const settled: Promise<void> = putting
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (writes.get(key) === settled) {
+          writes.delete(key);
+        }
+      });
+    writes.set(key, settled);
+  }
+
+  /**
+   * Waits for a late write of the same part number, at most half the lease: a slow write that
+   * settles is never overwritten by a later one; a write still hung by then is given up on, so it
+   * never blocks the upload (its late landing is the rest of the risk, see `cut`).
+   */
+  private async _settleLate(
+    uploader: ChunkedUploader,
+    key: string,
+    deadline: StallDeadline,
+  ): Promise<void> {
+    const late = this._lateWrites.get(uploader)?.get(key);
+    if (late === undefined) {
+      return;
+    }
+    const waited = Promise.withResolvers<undefined>();
+    const timer = setTimeout(
+      () => {
+        waited.resolve(undefined);
+      },
+      Math.max(1, Math.floor(uploader.settings.completionLeaseMs / 2)),
+    );
+    timer.unref();
+    try {
+      await deadline.bound(Promise.race([late, waited.promise]));
+    } finally {
+      clearTimeout(timer);
+    }
+    deadline.renew();
   }
 
   /** `size` bytes of the chunks of an upload from `fromBytes`, as one part. */

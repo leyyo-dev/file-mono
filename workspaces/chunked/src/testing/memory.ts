@@ -1,4 +1,4 @@
-import { DeveloperError } from '@leyyo/core';
+import { deployment, DeveloperError } from '@leyyo/core';
 import { canRemoveUpload } from '../store.ts';
 import type {
   ChunkPart,
@@ -32,7 +32,22 @@ class MemoryChunkStore implements ChunkStore {
   readonly maxChunkBytes = MAX_CHUNK_BYTES;
   private readonly _entries = new Map<string, Entry>();
 
+  /**
+   * Opens the store; refused in production: the uploads live in one process only, so a chunk
+   * that reaches another pod is a 404 and a restart loses every upload (file-214).
+   * @throws {DeveloperError} `leyyo.file.chunked.memory-in-production`.
+   */
   open(): Promise<void> {
+    if (deployment.environment === 'production') {
+      throw new DeveloperError(
+        'leyyo.file.chunked.memory-in-production',
+        'The memory chunk store of the tests is attached in production',
+        {
+          hint: 'A memory store keeps the uploads of one process: the pods do not share them and a restart loses them.',
+          fix: "Attach a durable store: ChunkedUploader.create().store(recordsChunkStore({ store: 'main' })) of @leyyo/file-chunked-records.",
+        },
+      );
+    }
     return Promise.resolve();
   }
 
@@ -103,6 +118,15 @@ class MemoryChunkStore implements ChunkStore {
       claimedUntilMs: untilMs,
       completionClaim: claim,
     };
+    return Promise.resolve(true);
+  }
+
+  renewClaim(id: string, claim: string, untilMs: number): Promise<boolean> {
+    const entry = this._entries.get(id);
+    if (entry?.record.state !== 'completing' || entry.record.completionClaim !== claim) {
+      return Promise.resolve(false);
+    }
+    entry.record = { ...entry.record, claimedUntilMs: untilMs };
     return Promise.resolve(true);
   }
 

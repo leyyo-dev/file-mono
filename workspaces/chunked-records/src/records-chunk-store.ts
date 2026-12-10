@@ -249,6 +249,15 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     }
   }
 
+  /** An `update` at the revision read while the same claim is recorded. */
+  renewClaim(id: string, claim: string, untilMs: number): Promise<boolean> {
+    return recordWrites.change(this.uploadRecords, id, (value) =>
+      value['state'] === 'completing' && value['completionClaim'] === claim
+        ? { ...value, claimedUntilMs: untilMs }
+        : undefined,
+    );
+  }
+
   async settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean> {
     const owns = (value: StoreValue): boolean =>
       value['state'] === 'completing' && value['completionClaim'] === claim;

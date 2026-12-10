@@ -121,6 +121,14 @@ own; every one runs the security of the method and its class first.
 
 Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 
+A chunk whose body is cut (the client went, the server cut a stalled request) keeps the bytes that
+arrived before the cut, as tus servers do: `@leyyo/server` hands them to the `PATCH` route, which
+appends them and moves the offset, so `HEAD` reports it and the client sends only the rest. Every
+store keeps a cut chunk as it is, also with native parts: the chunks wait in the chunk store until
+a whole part of `partBytes` is cut from them, so the bucket's minimum part size never meets a cut
+chunk. It needs a `@leyyo/server` that keeps cut chunks (the release after 2.0.78); an older one
+drops a cut chunk whole and the client sends it again.
+
 The type of the answer is the method's: `@Output(BikePhotoDto)`, or its return type recorded by
 `leyyo gen` (which reads the routes and the `@Input` that `@ChunkedUpload` adds, so the method
 needs no route decorator of its own). Only the answer of the completion is checked against it; the
@@ -178,7 +186,11 @@ while they arrive, so the file is never copied a second time at the end (file-t1
 What happens when, with native parts:
 
 - A part that fails to write is logged and the chunk is accepted; the next chunk, or the
-  completion, writes the part again (a part number written again replaces its part).
+  completion, writes the part again (a part number written again replaces its part). A part
+  write left behind at a stall (`putPart` takes no signal) is waited for, at most half of
+  `completionLeaseMs`, before the pod writes that number again, so its late landing never
+  replaces the part kept in the store (file-t224); a write hung longer, or one of another pod, may
+  still land.
 - A handler that fails keeps the object (its parts are consumed by the completion); the repeat of
   the last chunk finds the multipart upload gone and takes the object when its size is the
   upload's.
@@ -196,6 +208,15 @@ The store of a database is `recordsChunkStore` of `@leyyo/file-chunked-records`,
 records of any record store; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
 replaced by it on 2026-12-02 (its README says what happens to their tables). A store of its own
 implements `ChunkStore` and runs the shared suites (see "Testing").
+
+The calls of the fenced completion are required: `open` of the uploader refuses a store without
+`settleCompletion`, `renewClaim`, `markAssembled` or `removeInactive`
+(`leyyo.file.chunked.store-completion-unsupported`, naming the missing ones; file-t222).
+
+| Call                             | What it does                                                                                                                                                                        |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `renewClaim(id, claim, untilMs)` | moves the completion claim to `untilMs` while the upload is `completing` with the same claim, atomically; `false` when the claim is lost (file-t218)                                |
+| `markAssembled(id, claim?)`      | always a boolean: `false` when the upload is gone, has no multipart upload or lost the claim; an answer of `undefined` is `leyyo.file.chunked.store-answer-not-boolean` (file-t221) |
 
 Two optional calls (0.2.7) give the store's clock and its own expiry:
 
@@ -309,11 +330,19 @@ ChunkedUploader.create()
   are never kept (file-t166). A route whose answer holds a credential that must live in one place only (a
   long-lived signed link, a token) sets `shouldKeepAnswer: false`.
 - The same last chunk while the upload is being completed: 423. Another chunk after the
-  completion: 409.
+  completion: 409. The completion holds its claim for `completionLeaseMs` and renews it (at most
+  every third of the lease) while the assembly makes progress, and on a timer while the save of the
+  file hook and the handler run, so a completion longer than the lease keeps its upload: no retry,
+  `HEAD` or termination takes it over meanwhile (file-t227); a completion whose claim was lost stops
+  with 423 (file-t219).
 - Two calls with the last chunk at once: one completes, the other gets 423.
 - Content that breaks the rules: the file and the upload are removed, 422.
-- A handler that fails: the file is removed and the upload given back; the client's retry of the
-  last chunk completes it again. With native parts the object stays and the retry takes it (see
+- A handler that fails: the file is removed while the claim is still held, then the upload is
+  given back, so a retry that claims it never loses its object (file-t223); the client's retry of the
+  last chunk completes it again, and so does a `HEAD`: an upload whose every byte arrived but whose
+  completion failed (a 504 of the last chunk) is completed by the next `HEAD` before it answers, so
+  a full `Upload-Offset` always means the file exists (file-t216). An empty `PATCH` at the length
+  completes it too. With native parts the object stays and the retry takes it (see
   "Native parts").
 - More than `maxActivePerCaller` uploads of one caller: 429. An anonymous caller counts by the
   address of the connection (`peer` of the core's `CallRequest`), never by `X-Forwarded-For` (file-t52).
@@ -321,7 +350,11 @@ ChunkedUploader.create()
 - A bucket whose `put` fails (one never connected: 503): the last `PATCH` answers its error
   (file-t66). The wait for the `put` to take the bytes is bounded by `completionLeaseMs`: a `put`
   that stops reading fails the `PATCH` instead of holding it (file-t165), and so does one that
-  also ignores the end of its body: the wait for it to settle has the same bound (file-t172).
+  also ignores the end of its body: the wait for it to settle has the same bound (file-t172). All
+  four answer 504 (`ChunkedUploadStalledError`; file-t165, file-t172, file-t192, file-t193).
+- Chunks that do not add up to the length, in any form (`buffer`, `path`, `bucket`, native
+  parts): 409 (`ChunkedUploadCorruptError`); the temp file or the object is removed with the
+  upload (file-t220).
 - A chunk is read from the request's `rawBody` first, else its body as bytes or text.
 
 ## The stored type
@@ -354,7 +387,8 @@ one `PATCH`, which the route refuses (413).
 
 ## Testing
 
-`memoryChunkStore()` (`@leyyo/file-chunked/testing`) keeps the uploads of one process; the shared
+`memoryChunkStore()` (`@leyyo/file-chunked/testing`) keeps the uploads of one process, so it refuses to
+open under `DEPLOY_ENV=production` (`leyyo.file.chunked.memory-in-production`, file-t217); the shared
 suite `chunkedUploadSuite(label, { server, uploader })` (`@leyyo/file-testing`) runs
 the protocol over real HTTP against any store and target; on a target with multipart uploads (the
 memory bucket of `@leyyo/bucket/testing`) it runs the native parts too. `chunkStoreSuite(label, {

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { config, Output, provider } from '@leyyo/core';
+import { BaseError, config, Output, provider } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
@@ -14,6 +14,7 @@ import {
   ChunkedUpload,
   ChunkedUploader,
   chunkedUploaders,
+  type ChunkCompletion,
   type ChunkedFile,
 } from '@leyyo/file-chunked';
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
@@ -162,7 +163,7 @@ describe('a route without an owner, over real HTTP', () => {
     const startedMs = Date.now();
     const answers = await send(true, 300);
     const last = answers.at(-1);
-    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.equal(last?.status, 504);
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 
@@ -170,7 +171,7 @@ describe('a route without an owner, over real HTTP', () => {
     const startedMs = Date.now();
     const answers = await send(true, 300, 'before-body');
     const last = answers.at(-1);
-    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.equal(last?.status, 504);
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 
@@ -178,7 +179,7 @@ describe('a route without an owner, over real HTTP', () => {
     const startedMs = Date.now();
     const answers = await send(true, 300, 'after-body');
     const last = answers.at(-1);
-    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.equal(last?.status, 504);
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 
@@ -186,7 +187,7 @@ describe('a route without an owner, over real HTTP', () => {
     const startedMs = Date.now();
     const answers = await send(true, 300, 'deaf');
     const last = answers.at(-1);
-    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.equal(last?.status, 504);
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 });
@@ -250,5 +251,86 @@ describe('a route without an owner, through inject', () => {
     );
     const key = (answers.at(-1)?.body as { key: string }).key;
     assert.equal(sha(await buckets.get('frames').read(key)), sha(FILE));
+  });
+});
+
+/** Fails its first completion, as a handler whose database is down. */
+const flaky = { failNext: true };
+
+@Controller({ path: '/flaky-frames' })
+class FlakyFrameController {
+  @ChunkedUpload({ chunkSizeBytes: CHUNK, keyOf: (u) => `flaky/${u.id}.bin` })
+  @Output('unknown')
+  uploaded(file: ChunkedFile): Promise<{ sizeBytes: number }> {
+    if (flaky.failNext) {
+      flaky.failNext = false;
+      return Promise.reject(new BaseError('a broken handler'));
+    }
+    return Promise.resolve({ sizeBytes: file.sizeBytes });
+  }
+}
+
+describe('a failed completion', () => {
+  let app: TestApp | undefined;
+  afterEach(async () => {
+    await app?.stop();
+    app = undefined;
+    await chunkedUploaders.stop();
+    chunkedUploaders.$testReset();
+    buckets.$testReset();
+  });
+
+  test('[file-t223] deletes its object while it still holds the claim, then gives the upload back', async () => {
+    // The application sees every controller the file loaded; this one holds the route.
+    assert.equal(typeof FlakyFrameController, 'function');
+    const steps: string[] = [];
+    app = await testKit.app({
+      config: { DEPLOY_ENV: 'development' },
+      setup: async () => {
+        const bucket = BucketMemory.create('frames').configure({}).attach();
+        await bucket.connect();
+        const remove = bucket.delete.bind(bucket);
+        Object.defineProperty(bucket, 'delete', {
+          value: (key: string) => {
+            steps.push('delete');
+            return remove(key);
+          },
+        });
+        const store = memoryChunkStore();
+        const settle = store.settleCompletion.bind(store);
+        Object.defineProperty(store, 'settleCompletion', {
+          value: (id: string, claim: string, outcome: ChunkCompletion) => {
+            steps.push(outcome.kind);
+            return settle(id, claim, outcome);
+          },
+        });
+        ChunkedUploader.create().store(store).target('frames').attach();
+      },
+    });
+    const bytes = new Uint8Array(FILE.subarray(0, CHUNK));
+    const created = await app.inject({
+      method: 'POST',
+      path: '/flaky-frames',
+      headers: { ...tus, 'Upload-Length': String(bytes.length) },
+    });
+    const path = String(created.headers['Location'] ?? '');
+    const patch = () =>
+      app?.inject({
+        method: 'PATCH',
+        path,
+        headers: {
+          ...tus,
+          'Content-Type': 'application/offset+octet-stream',
+          'Upload-Offset': '0',
+        },
+        body: bytes,
+      });
+    flaky.failNext = true;
+    assert.equal((await patch())?.status, 500);
+    assert.deepEqual(steps, ['delete', 'release']);
+    const id = path.split('/').at(-1) ?? '';
+    assert.equal(await buckets.get('frames').exists(`flaky/${id}.bin`), false);
+    // The repeat of the last chunk completes it again.
+    assert.equal((await patch())?.status, 200);
   });
 });

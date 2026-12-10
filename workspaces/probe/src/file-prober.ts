@@ -13,6 +13,7 @@ import { imageSize } from 'image-size';
 import { FileTypeMismatchError } from './errors/file-type-mismatch.error.ts';
 import type {
   ContentScanner,
+  ContentSniff,
   FileProber,
   ImageSize,
   ProbeCheckOptions,
@@ -116,14 +117,17 @@ class FileProberImpl implements FileProber {
   storedType(declared: string | undefined, detected: string): string {
     const found = this._canonical(detected);
     const claimed = declared === undefined ? UNKNOWN_TYPE : this._canonical(declared);
-    if (claimed === UNKNOWN_TYPE || claimed === found) {
-      return found;
-    }
-    // Magic bytes of another type, or none for a type that has them, or a type a browser runs
-    if (found !== UNKNOWN_TYPE || supportedMimeTypes.has(claimed) || ACTIVE_TYPES.has(claimed)) {
+    const stored = this._storedOf(claimed, found);
+    if (stored === undefined) {
       throw new FileTypeMismatchError({ declared: claimed, detected: found });
     }
-    return claimed;
+    return stored;
+  }
+
+  async sniff(head: Uint8Array, declared: string | undefined): Promise<ContentSniff> {
+    const detected = this._canonical(await this.mediaType(head));
+    const claimed = declared === undefined ? UNKNOWN_TYPE : this._canonical(declared);
+    return { detected, isMatch: this._storedOf(claimed, detected) !== undefined };
   }
 
   imageSize(head: Uint8Array): ImageSize {
@@ -232,6 +236,21 @@ class FileProberImpl implements FileProber {
     }
   }
 
+  /**
+   * The type a file of the canonical types `claimed` (declared) and `found` (its content) is
+   * stored with; `undefined` when the content contradicts the declaration: magic bytes of another
+   * type, none for a type that has them, or a type a browser runs that nothing confirms.
+   */
+  private _storedOf(claimed: string, found: string): string | undefined {
+    if (claimed === UNKNOWN_TYPE || claimed === found) {
+      return found;
+    }
+    if (found !== UNKNOWN_TYPE || supportedMimeTypes.has(claimed) || ACTIVE_TYPES.has(claimed)) {
+      return undefined;
+    }
+    return claimed;
+  }
+
   /** A media type without its parameters, in lower case, its alias resolved. */
   private _canonical(mediaType: string): string {
     const base = (mediaType.split(';', 1)[0] ?? '').trim().toLowerCase();
@@ -289,3 +308,13 @@ function asksScan(validators: readonly FieldValidator[]): boolean {
 
 /** Reads what a file is from its content. */
 export const fileProber: FileProber = new FileProberImpl();
+
+/**
+ * The key under which `fileProber` is kept on `globalThis`, for packages that must not depend on
+ * this one: the HTTP server of `@leyyo/server` finds it there and checks the content of the files
+ * of `@Upload({ types })` with `sniff` once the application has imported this package
+ * (`globalThis[Symbol.for(FILE_PROBER_KEY)]`, file-t230).
+ */
+export const FILE_PROBER_KEY = '@leyyo/file-probe/prober';
+
+(globalThis as Record<symbol, unknown>)[Symbol.for(FILE_PROBER_KEY)] = fileProber;

@@ -52,6 +52,7 @@ const video = await fileProber.video(shortLivedLink, { ffprobePath: '/usr/bin/ff
 | `imageSize(head)`                | `{ width, height }` from the header (`image-size`, no native library); `{}` for other content                        |
 | `probe(head, n)`                 | the media type and, for an image, its size                                                                           |
 | `storedType(declared, detected)` | the type a file is stored with; `FileTypeMismatchError` (422) when the content contradicts the declared type         |
+| `sniff(head, declared)`          | `{ detected, isMatch }`: whether the content fits the declared type, by the rule of `storedType`, without throwing   |
 | `video(source)`                  | `{ durationSeconds, width, height }` from ffprobe, read from a path or an address; `{}` when it cannot read it       |
 
 ## Checking a file against a class
@@ -131,3 +132,9 @@ version? }`) with `scanObject`: for a scanning service of a cloud (`@leyyo/scann
 - The tests on real media (`test/fixtures`: a 2-second H.264 clip and an AAC tone) run when
   `ffprobe` is on the `PATH` and are skipped otherwise.
 - The calls are asynchronous, so they run before the input pipeline, never inside a validator.
+- Importing the package keeps `fileProber` on `globalThis` under `FILE_PROBER_KEY`
+  (`'@leyyo/file-probe/prober'`) (file-t230). The HTTP server of `@leyyo/server`, which never
+  depends on this package, finds it there and checks the content of every file of an
+  `@Upload({ types })` field with `sniff`: a program sent as `image/png` is refused with
+  `UploadTypeError` (422) (file-t229). Without the import the server checks only the declared
+  type and warns of each such route once at start (`leyyo.http.upload.content.unchecked`).

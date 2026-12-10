@@ -8,7 +8,7 @@ import { DeveloperError, Field, ValidationError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { MediaTypeIn } from '@leyyo/file-upload';
 import { Max } from '@leyyo/rule-validator';
-import { FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
+import { FILE_PROBER_KEY, FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
 import { IsVirusFree, scanners } from '@leyyo/scanner';
 import { EICAR, ScannerMemory } from '@leyyo/scanner/testing';
 import { testMatch } from '@leyyo/core/testing';
@@ -385,5 +385,43 @@ describe.skipIf(!hasFfprobe)('real media (needs ffprobe)', () => {
       fileProber.check(TinyClip, { head, sizeBytes: bytes.length, location: CLIP }),
       ValidationError,
     );
+  });
+});
+
+describe('fileProber.sniff', () => {
+  test('[file-t229] sniff tells a program sent as an image from the image itself, without throwing', async () => {
+    // An ELF and a Windows program: magic bytes of their own type
+    const elf = Buffer.concat([
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]),
+      Buffer.alloc(56),
+    ]);
+    const script = Buffer.from('#!/bin/sh\nrm -rf /tmp/x\n');
+    testMatch.same(await fileProber.sniff(elf, 'image/png'), {
+      detected: 'application/x-elf',
+      isMatch: false,
+    });
+    // No magic bytes, for a type that has them
+    testMatch.same(await fileProber.sniff(script, 'image/png'), {
+      detected: 'application/octet-stream',
+      isMatch: false,
+    });
+    testMatch.same(await fileProber.sniff(PNG, 'image/png'), {
+      detected: 'image/png',
+      isMatch: true,
+    });
+    testMatch.same(await fileProber.sniff(PNG, 'image/x-png'), {
+      detected: 'image/png',
+      isMatch: true,
+    });
+    // Text without magic bytes fits a text type, as storedType keeps it
+    testMatch.same(await fileProber.sniff(Buffer.from('a,b\n1,2\n'), 'text/csv'), {
+      detected: 'application/octet-stream',
+      isMatch: true,
+    });
+  });
+
+  test('[file-t230] the package keeps fileProber on globalThis for the HTTP server', () => {
+    assert.equal(FILE_PROBER_KEY, '@leyyo/file-probe/prober');
+    assert.equal((globalThis as Record<symbol, unknown>)[Symbol.for(FILE_PROBER_KEY)], fileProber);
   });
 });

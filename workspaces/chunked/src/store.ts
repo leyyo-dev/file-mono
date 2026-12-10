@@ -155,6 +155,14 @@ export interface ChunkStore {
    * call holds it or it is not complete.
    */
   claim(id: string, nowMs: number, untilMs: number, claim?: string): Promise<boolean>;
+  /**
+   * Extends a completion claim to `untilMs` while the upload is `completing` with the same
+   * `claim`, atomically: the completion renews it as it makes progress, so a long assembly keeps
+   * its upload and no retry, `HEAD` or termination takes it over. `false` when the claim is lost
+   * (another call took it, the upload settled or is gone); never `undefined`: the uploader stops
+   * the completion with `leyyo.file.chunked.store-answer-not-boolean` then.
+   */
+  renewClaim(id: string, claim: string, untilMs: number): Promise<boolean>;
   /** Atomically applies the outcome only while the same completion claim is recorded. */
   settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean>;
   /**
@@ -183,7 +191,9 @@ export interface ChunkStore {
   /**
    * Marks the multipart upload of an upload assembled (`isAssembled`), before the completion puts
    * its parts together. Returns false if the upload is missing, has no parts or lost the given claim.
-   * Check claim ownership atomically with the update.
+   * Check claim ownership atomically with the update. Always a boolean: a store that answers
+   * nothing (`undefined`) stops every native completion with
+   * `leyyo.file.chunked.store-answer-not-boolean`.
    */
   markAssembled(id: string, claim?: string): Promise<boolean>;
   /** Removes an upload, its chunks and its parts; nothing when it is gone. */

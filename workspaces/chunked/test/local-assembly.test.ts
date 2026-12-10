@@ -7,11 +7,15 @@ import { Writable } from 'node:stream';
 import { onTestFinished, test, vi } from 'vitest';
 import { ConflictError, GatewayTimeoutError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
+import { BucketMemory } from '@leyyo/bucket/testing';
 import {
+  ChunkedUploadBusyError,
   ChunkedUploadCorruptError,
   ChunkedUploadStalledError,
   ChunkedUploadTooLargeError,
+  type ChunkStore,
 } from '@leyyo/file-chunked';
+import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 import { chunkAssembler, type AssemblyTarget } from '../src/assembler.ts';
 import { CHUNKED_BUFFER_MAX_BYTES } from '../src/chunked-file-form.ts';
 import type { ChunkedUploadRecord } from '../src/store.ts';
@@ -204,4 +208,133 @@ test('[file-t207] chunks that do not add up to the length are ChunkedUploadCorru
     assemble(CHUNKED_BUFFER_MAX_BYTES + 1, []),
     (e: unknown) => e instanceof ChunkedUploadTooLargeError,
   );
+});
+
+/**
+ * A claimed upload of four 1-byte chunks in a memory store, and a target whose chunks wait at
+ * gates: the test opens one after another.
+ */
+const claimedOf = async (
+  id: string,
+): Promise<{
+  readonly store: ChunkStore;
+  readonly target: AssemblyTarget;
+  readonly claimed: ChunkedUploadRecord;
+  readonly gates: readonly PromiseWithResolvers<undefined>[];
+}> => {
+  const store = memoryChunkStore();
+  const upload = { ...record, id, state: 'uploading' as const, lengthBytes: 4, offsetBytes: 0 };
+  await store.create(upload);
+  for (const start of [0, 1, 2, 3]) {
+    await store.append(id, {
+      startBytes: start,
+      bytes: new Uint8Array([start]),
+      digest: String(start),
+      expiresAtMs: Date.now() + 60_000,
+    });
+  }
+  assert.equal(await store.claim(id, Date.now(), Date.now() + 100, 'holder'), true);
+  const claimed = await store.find(id);
+  assert.ok(claimed);
+  const gates = [0, 1, 2, 3].map(() => Promise.withResolvers<undefined>());
+  const gated: ChunkStore = Object.assign(Object.create(store) as ChunkStore, {
+    chunks: async function* slow(): AsyncGenerator<Uint8Array> {
+      for (const [index, gate] of gates.entries()) {
+        await gate.promise;
+        yield new Uint8Array([index]);
+      }
+    },
+  });
+  const target = {
+    form: 'buffer',
+    uploader: {
+      name: 'main',
+      store: gated,
+      settings: { tempDir: '', completionLeaseMs: 100 },
+      now: () => Promise.resolve(Date.now()),
+    },
+  } as unknown as AssemblyTarget;
+  return { store, target, claimed, gates };
+};
+
+test('[file-t219] an assembly that keeps progressing past the lease renews its claim; a lost claim stops it with 423', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const kept = await claimedOf('renewed');
+  const assembling = chunkAssembler.assemble(kept.target, kept.claimed, 2);
+  // 240 ms in all, past the lease of 100 ms; the claim moves on with the chunks.
+  for (const [index, gate] of kept.gates.entries()) {
+    await vi.advanceTimersByTimeAsync(60);
+    gate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    if (index >= 2) {
+      // Past the first lease: a retry, a HEAD or a removal cannot take the upload.
+      assert.equal(await kept.store.claim('renewed', Date.now(), Date.now() + 100, 'retry'), false);
+      assert.equal(await kept.store.removeInactive('renewed', Date.now()), undefined);
+    }
+  }
+  assert.deepEqual((await assembling).bytes, new Uint8Array([0, 1, 2, 3]));
+  const found = await kept.store.find('renewed');
+  assert.equal(found?.completionClaim, 'holder');
+  assert.ok((found.claimedUntilMs ?? 0) > Date.now());
+
+  // Another call took the claim over (it ran out): the next renewal stops the assembly.
+  const lost = await claimedOf('lost');
+  const stopped = chunkAssembler.assemble(lost.target, lost.claimed, 2);
+  const rejected = assert.rejects(stopped, (e: unknown) => e instanceof ChunkedUploadBusyError);
+  await lost.store.release('lost');
+  assert.equal(await lost.store.claim('lost', Date.now(), Date.now() + 100, 'thief'), true);
+  for (const gate of lost.gates) {
+    await vi.advanceTimersByTimeAsync(60);
+    gate.resolve(undefined);
+  }
+  await rejected;
+  assert.equal((await lost.store.find('lost'))?.completionClaim, 'thief');
+});
+
+test('[file-t220] the path and bucket forms refuse chunks short of or past the length (409) and leave no file or object', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'leyyo-assembly-'));
+  const bucket = BucketMemory.create('length-check').configure({}).attach();
+  await bucket.connect();
+  onTestFinished(async () => {
+    await bucket.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const input = (chunks: readonly Uint8Array[]): AsyncIterable<Uint8Array> =>
+    (async function* given(): AsyncGenerator<Uint8Array> {
+      yield* await Promise.resolve(chunks);
+    })();
+  const corrupt = (e: unknown): boolean => {
+    assert.ok(e instanceof ChunkedUploadCorruptError);
+    assert.ok(e instanceof ConflictError);
+    return true;
+  };
+  for (const chunks of [
+    [new Uint8Array([1, 2])],
+    [new Uint8Array([1, 2]), new Uint8Array([3, 4])],
+  ]) {
+    await assert.rejects(
+      chunkAssembler.assemble(target(dir, 1_000, input(chunks)), record, 2),
+      corrupt,
+    );
+    assert.deepEqual(await readdir(dir), []);
+    const inBucket = {
+      form: 'bucket',
+      uploader: {
+        target: bucket,
+        settings: { tempDir: dir, completionLeaseMs: 1_000 },
+        store: { chunks: () => input(chunks) },
+      },
+    } as unknown as AssemblyTarget;
+    await assert.rejects(chunkAssembler.assemble(inBucket, record, 2), corrupt);
+    assert.equal(await bucket.exists(record.id), false);
+  }
+  const whole = await chunkAssembler.assemble(
+    target(dir, 1_000, input([new Uint8Array([1, 2]), new Uint8Array([3])])),
+    record,
+    2,
+  );
+  assert.equal(whole.sizeBytes, 3);
 });
