@@ -26,8 +26,10 @@ export {
   ChunkPastLengthError,
   ChunkTooLargeError,
   ChunkedUploadBusyError,
+  ChunkedUploadCorruptError,
   ChunkedUploadLimitError,
   ChunkedUploadNotFoundError,
+  ChunkedUploadStalledError,
   ChunkedUploadTooLargeError,
   TusVersionUnsupportedError,
   UploadLengthInvalidError,
@@ -41,6 +43,7 @@ export type {
   ChunkStore,
   ChunkWrite,
   ChunkedUploadAnswer,
+  ChunkCompletion,
   ChunkedUploadMultipart,
   ChunkedUploadRecord,
 } from './store.ts';
@@ -53,3 +56,5 @@ export type {
 } from './upload-events.ts';
 export { CHUNKED_ANSWER_MAX_BYTES } from './answer-keeper.ts';
 export { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION } from './tus.ts';
+
+export { canRemoveUpload } from './store.ts';

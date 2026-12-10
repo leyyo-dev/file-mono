@@ -24,15 +24,15 @@ class RecordWrites {
     records: RecordCollection,
     key: string,
     change: (value: StoreValue) => StoreValue | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const found = await records.get(key);
       const next = found === undefined ? undefined : change(found.value);
       if (found === undefined || next === undefined) {
-        return;
+        return false;
       }
       if (await this._isWritten(() => records.update(key, next, found.revision))) {
-        return;
+        return true;
       }
     }
     throw new RecordConflictError({ key, collection: records.table });
@@ -42,14 +42,18 @@ class RecordWrites {
    * Removes a record at the revision read; a missing one is fine.
    * @throws {RecordConflictError} When the record kept changing.
    */
-  async remove(records: RecordCollection, key: string): Promise<void> {
+  async remove(
+    records: RecordCollection,
+    key: string,
+    accept?: (value: StoreValue) => boolean,
+  ): Promise<boolean> {
     for (let attempt = 0; attempt < TRIES; attempt++) {
       const found = await records.get(key);
-      if (found === undefined) {
-        return;
+      if (found === undefined || accept?.(found.value) === false) {
+        return false;
       }
       if (await this._isWritten(() => records.remove(key, found.revision))) {
-        return;
+        return true;
       }
     }
     throw new RecordConflictError({ key, collection: records.table });

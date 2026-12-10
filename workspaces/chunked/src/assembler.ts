@@ -1,18 +1,21 @@
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { PassThrough, type Writable } from 'node:stream';
-import { finished } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { finished, pipeline } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
+import type { BucketBase } from '@leyyo/bucket';
 import type { FileLookup } from '@leyyo/file';
 import { fileProber } from '@leyyo/file-probe';
 import type { FileProbe } from '@leyyo/file-upload';
-import type { ChunkedFileForm } from './chunked-file-form.ts';
+import { CHUNKED_BUFFER_MAX_BYTES, type ChunkedFileForm } from './chunked-file-form.ts';
+import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
+import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
 import type { ChunkedFile, ChunkedUploadInfo } from './chunked-file.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
 import { partCutter } from './part-cutter.ts';
+import { StallDeadline } from './stall-deadline.ts';
 import type { ChunkedUploadRecord } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.ChunkAssembler');
@@ -62,20 +65,24 @@ class ChunkAssembler {
   ): Promise<Written> {
     const multipart = record.multipart;
     if (multipart !== undefined && target.form === 'bucket') {
-      const object = await partCutter.assemble(target.uploader, record, multipart, headBytes);
-      return { ...object, key: multipart.key, isNative: true };
+      const deadline = this._deadline(target);
+      try {
+        const object = await deadline.bound(
+          partCutter.assemble(target.uploader, record, multipart, { headBytes, deadline }),
+        );
+        return { ...object, key: multipart.key, isNative: true };
+      } catch (error) {
+        deadline.cancel(error);
+        throw BaseError.cast(error);
+      } finally {
+        deadline.stop();
+      }
     }
-    const head = new HeadKeeper(headBytes);
     const chunks = target.uploader.store.chunks(record.id);
     if (target.form === 'buffer') {
-      const parts: Uint8Array[] = [];
-      for await (const chunk of chunks) {
-        head.add(chunk);
-        parts.push(chunk);
-      }
-      const bytes = new Uint8Array(Buffer.concat(parts));
-      return { head: head.bytes, sizeBytes: bytes.length, bytes };
+      return this._toBuffer(target, chunks, record.lengthBytes, headBytes);
     }
+    const head = new HeadKeeper(headBytes);
     if (target.form === 'path') {
       return this._toFile(target, head, chunks);
     }
@@ -111,7 +118,7 @@ class ChunkAssembler {
     }
     const key = written.key ?? '';
     const bucket = target.uploader.target;
-    return { content: () => bucket.read(key) };
+    return { content: () => bucketChunks(bucket, key) };
   }
 
   /** The whole content as a stream, for `save` of a file hook. */
@@ -120,11 +127,11 @@ class ChunkAssembler {
       return fileChunks(written.path);
     }
     const bytes = written.bytes;
-    const key = written.key ?? '';
-    const read = (): Promise<Uint8Array> =>
-      bytes === undefined ? target.uploader.target.read(key) : Promise.resolve(bytes);
+    if (bytes === undefined) {
+      return bucketChunks(target.uploader.target, written.key ?? '');
+    }
     return (async function* whole(): AsyncGenerator<Uint8Array> {
-      yield await read();
+      yield await Promise.resolve(bytes);
     })();
   }
 
@@ -190,6 +197,50 @@ class ChunkAssembler {
     }
   }
 
+  /** Fills one destination buffer without retaining or concatenating the uploaded chunks. */
+  private async _toBuffer(
+    target: AssemblyTarget,
+    chunks: AsyncIterable<Uint8Array>,
+    lengthBytes: number,
+    headBytes: number,
+  ): Promise<Written> {
+    if (!Number.isSafeInteger(lengthBytes) || lengthBytes < 0) {
+      throw new ChunkedUploadCorruptError({ lengthBytes });
+    }
+    if (lengthBytes > CHUNKED_BUFFER_MAX_BYTES) {
+      throw new ChunkedUploadTooLargeError({ maxSizeBytes: CHUNKED_BUFFER_MAX_BYTES });
+    }
+    const bytes = new Uint8Array(lengthBytes);
+    const iterator = chunks[Symbol.asyncIterator]();
+    const deadline = this._deadline(target);
+    let offset = 0;
+    try {
+      for (;;) {
+        const part = await deadline.bound(iterator.next());
+        if (part.done === true) {
+          break;
+        }
+        if (part.value.length > lengthBytes - offset) {
+          throw new ChunkedUploadCorruptError({ lengthBytes });
+        }
+        bytes.set(part.value, offset);
+        offset += part.value.length;
+        deadline.renew();
+      }
+      if (offset !== lengthBytes) {
+        throw new ChunkedUploadCorruptError({ lengthBytes });
+      }
+      return { bytes, sizeBytes: offset, head: bytes.subarray(0, headBytes) };
+    } catch (error) {
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => undefined);
+      throw BaseError.cast(error);
+    } finally {
+      deadline.stop();
+    }
+  }
+
   /** Writes the chunks into a new temp file of mode 0600 with a random name. */
   private async _toFile(
     target: AssemblyTarget,
@@ -197,95 +248,99 @@ class ChunkAssembler {
     chunks: AsyncIterable<Uint8Array>,
   ): Promise<Written> {
     const dir = target.uploader.settings.tempDir;
-    await mkdir(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, `${randomBytes(18).toString('base64url')}.part`);
-    const out = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+    const deadline = this._deadline(target);
     let sizeBytes = 0;
     try {
-      for await (const chunk of chunks) {
-        head.add(chunk);
-        sizeBytes += chunk.length;
-        if (!out.write(chunk) && !(await this._drained(out, target))) {
-          // The file closed early: `finished` below gives its error.
-          break;
+      await deadline.bound(mkdir(dir, { recursive: true, mode: 0o700 }));
+      const out = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+      let ownsPath = false;
+      out.once('open', () => {
+        ownsPath = true;
+      });
+      const closed = new Promise<void>((resolve) => {
+        out.once('close', resolve);
+      });
+      const written = finished(out, { cleanup: true });
+      const source = async function* content(): AsyncGenerator<Uint8Array> {
+        for await (const chunk of chunks) {
+          deadline.signal.throwIfAborted();
+          head.add(chunk);
+          sizeBytes += chunk.length;
+          deadline.renew();
+          yield chunk;
         }
+      };
+      try {
+        const pumping = pipeline(Readable.from(source(), { objectMode: false }), out, {
+          signal: deadline.signal,
+        });
+        // The destination may fail while an input iterator refuses to return.
+        await deadline.bound(Promise.all([written, pumping]));
+      } catch (error) {
+        deadline.cancel(error);
+        out.destroy();
+        // Wait for a pending open to close before unlinking, including when it completes late.
+        const cleanup = closed
+          .then(async () => {
+            if (ownsPath) {
+              await rm(path, { force: true });
+            }
+          })
+          .catch((failure: unknown) => {
+            log.warn('a temporary upload file could not be removed', failure);
+          });
+        // After a stall the removal goes on behind the answer; else it is waited for, bounded by
+        // a stall of its own (the deadline above is canceled).
+        if (!deadline.isStall(error)) {
+          await this._removeWithin(target, cleanup);
+        }
+        throw error;
       }
-      out.end();
-      await finished(out);
-    } catch (e) {
-      out.destroy();
-      await rm(path, { force: true });
-      throw BaseError.cast(e);
-    }
-    return { head: head.bytes, sizeBytes, path };
-  }
-
-  /**
-   * Waits until what was written was taken (`drain`: the bucket's put read it, the temp file wrote
-   * it), or the stream closed because its reader or the file failed: `false` then; an `error` of
-   * the stream is thrown. Bounded by the completion lease of the uploader, after which another
-   * call may take the completion over: a put that neither reads nor fails never holds the call.
-   * @throws {AbortError} past the bound.
-   */
-  private async _drained(body: Writable, target: AssemblyTarget): Promise<boolean> {
-    if (body.destroyed) {
-      return false;
-    }
-    const stop = new AbortController();
-    const timer = setTimeout(() => {
-      stop.abort();
-    }, target.uploader.settings.completionLeaseMs);
-    try {
-      const [event] = await Promise.race([
-        once(body, 'drain', { signal: stop.signal }).then(() => ['drain']),
-        once(body, 'close', { signal: stop.signal }).then(() => ['close']),
-      ]);
-      return event === 'drain';
+      return { head: head.bytes, sizeBytes, path };
+    } catch (error) {
+      throw BaseError.cast(error);
     } finally {
-      clearTimeout(timer);
-      stop.abort();
+      deadline.stop();
     }
   }
 
   /**
-   * Waits for a failed put to settle, bounded by the completion lease: a put that neither reads its
-   * body nor fails when the body is destroyed never holds the call.
+   * The deadline of each stall of an assembly: the completion lease of the uploader, renewed by
+   * every chunk read or taken, so only a stall (never a slow, progressing upload) runs out.
    */
-  private async _settled(putting: Promise<unknown>, target: AssemblyTarget): Promise<void> {
-    let timer: NodeJS.Timeout | undefined;
-    const bound = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, target.uploader.settings.completionLeaseMs);
-      timer.unref();
-    });
-    try {
-      await Promise.race([
-        putting.then(
-          () => undefined,
-          () => undefined,
-        ),
-        bound,
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+  private _deadline(target: AssemblyTarget): StallDeadline {
+    return new StallDeadline(target.uploader.settings.completionLeaseMs);
   }
 
   /**
-   * Reads chunks until the head is full or they end: the chunks read, and the next result of the
-   * iterator, not yet kept.
+   * Waits for the removal of what a failed assembly wrote, bounded by a stall of its own (the
+   * assembly's deadline is canceled then); its failure is dropped.
    */
+  private async _removeWithin(target: AssemblyTarget, removing: Promise<unknown>): Promise<void> {
+    const removal = this._deadline(target);
+    await removal.bound(removing).catch(() => undefined);
+    removal.stop();
+  }
+
+  /** Reads the probe head without starting another read once it is full. */
   private async _readHead(
     iterator: AsyncIterator<Uint8Array>,
     head: HeadKeeper,
-  ): Promise<{ readonly early: Uint8Array[]; readonly next: IteratorResult<Uint8Array> }> {
+    deadline: StallDeadline,
+  ): Promise<{ chunks: readonly Uint8Array[]; done: boolean }> {
     const early: Uint8Array[] = [];
-    let next = await iterator.next();
-    while (next.done !== true && !head.isFull) {
+    while (!head.isFull) {
+      deadline.signal.throwIfAborted();
+      const next = await iterator.next();
+      if (next.done === true) {
+        return { chunks: early, done: true };
+      }
       head.add(next.value);
       early.push(next.value);
-      next = await iterator.next();
+      deadline.renew();
     }
-    return { early, next };
+    return { chunks: early, done: false };
   }
 
   /**
@@ -309,49 +364,68 @@ class ChunkAssembler {
       owner: record.owner,
     });
     const iterator = chunks[Symbol.asyncIterator]();
-    const { early, next } = await this._readHead(iterator, head);
-    let contentType: string;
-    try {
-      contentType = fileProber.storedType(
-        this.declaredTypeOf(record.metadata),
-        await fileProber.mediaType(head.bytes),
-      );
-    } catch (e) {
-      await iterator.return?.();
-      throw e;
-    }
-    const all = async function* rest(): AsyncGenerator<Uint8Array> {
-      yield* early;
-      for (let item = next; item.done !== true; item = await iterator.next()) {
-        yield item.value;
-      }
-    };
-    const body = new PassThrough();
-    const putting = bucket.put(key, body, { contentType });
-    // A failed put ends the loop below at its next write.
-    putting.catch(() => {
-      body.destroy();
-    });
+    const deadline = this._deadline(target);
+    const { signal } = deadline;
+    let body: Readable | undefined;
     let sizeBytes = 0;
     try {
-      // The head is full or the chunks ended: what follows needs no keeping.
-      for await (const chunk of all()) {
-        sizeBytes += chunk.length;
-        if (!body.write(chunk) && !(await this._drained(body, target))) {
-          // The put stopped reading (it failed, or never started): its error is the answer.
-          break;
+      const early = await deadline.bound(this._readHead(iterator, head, deadline));
+      const detected = await deadline.bound(fileProber.mediaType(head.bytes));
+      const contentType = fileProber.storedType(this.declaredTypeOf(record.metadata), detected);
+      const source = async function* content(): AsyncGenerator<Uint8Array> {
+        for (const chunk of early.chunks) {
+          sizeBytes += chunk.length;
+          deadline.renew();
+          yield chunk;
         }
+        if (early.done) {
+          return;
+        }
+        signal.throwIfAborted();
+        let item = await iterator.next();
+        while (item.done !== true) {
+          signal.throwIfAborted();
+          sizeBytes += item.value.length;
+          deadline.renew();
+          yield item.value;
+          item = await iterator.next();
+        }
+      };
+      body = Readable.from(source(), { objectMode: false });
+      const consumed = finished(body, { cleanup: true });
+      const input = body;
+      const putting = Promise.resolve().then(() => bucket.put(key, input, { contentType }));
+      await deadline.bound(Promise.all([consumed, putting]));
+      return { head: head.bytes, sizeBytes, key };
+    } catch (failure) {
+      deadline.cancel(failure);
+      body?.destroy();
+      // A store may leave next() pending, in which case return() can wait as well.
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => undefined);
+      if (body !== undefined && !deadline.isStall(failure)) {
+        await this._removeWithin(target, this._deleteFailedPut(target, record, key));
       }
-      body.end();
-      await putting;
-    } catch (e) {
-      body.destroy();
-      await iterator.return?.();
-      await this._settled(putting, target);
-      await bucket.delete(key).catch(() => undefined);
-      throw BaseError.cast(e);
+      throw BaseError.cast(failure);
+    } finally {
+      deadline.stop();
     }
-    return { head: head.bytes, sizeBytes, key };
+  }
+
+  /** A timed-out put can still complete on the server. Its shared destination is left alone. */
+  private async _deleteFailedPut(
+    target: AssemblyTarget,
+    record: ChunkedUploadRecord,
+    key: string,
+  ): Promise<void> {
+    const claim = record.completionClaim;
+    if (
+      claim === undefined ||
+      (await target.uploader.store.find(record.id))?.completionClaim === claim
+    ) {
+      await target.uploader.target.delete(key);
+    }
   }
 }
 
@@ -392,6 +466,16 @@ class HeadKeeper {
 async function* fileChunks(path: string): AsyncIterable<Uint8Array> {
   for await (const chunk of createReadStream(path)) {
     yield chunk as Uint8Array;
+  }
+}
+
+/**
+ * Opens a bucket object on demand; early iteration exit cancels its body.
+ * @yields {Uint8Array} The chunks of the object.
+ */
+async function* bucketChunks(bucket: BucketBase, key: string): AsyncIterable<Uint8Array> {
+  for await (const chunk of (await bucket.get(key)).body) {
+    yield chunk;
   }
 }
 

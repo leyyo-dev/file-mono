@@ -12,14 +12,17 @@ import {
 import { Delete, Get, Patch, Post } from '@leyyo/common-http';
 import type { ProbeCheckOptions } from '@leyyo/file-probe';
 import { HttpServerProvider } from '@leyyo/server';
-import { ChunkedFileFormItems, type ChunkedFileForm } from './chunked-file-form.ts';
+import {
+  CHUNKED_BUFFER_MAX_BYTES,
+  ChunkedFileFormItems,
+  type ChunkedFileForm,
+} from './chunked-file-form.ts';
 import type { ChunkedUploadInfo } from './chunked-file.ts';
 import { CHUNKED_UPLOADER_DEFAULT_NAME, chunkedUploaders } from './chunked-uploader.ts';
 import { FQN } from './namespace.ts';
 import { uploadFlow } from './upload-flow.ts';
 
-/** The largest file `as: 'buffer'` may hold in memory: 256 MiB. */
-export const CHUNKED_BUFFER_MAX_BYTES = 268_435_456;
+export { CHUNKED_BUFFER_MAX_BYTES } from './chunked-file-form.ts';
 
 /** The largest upload by default: 1 GiB (`maxSizeBytes`). */
 export const CHUNKED_MAX_SIZE_BYTES = 1_073_741_824;

@@ -51,7 +51,8 @@ export interface ChunkedUploaderOptions {
   readonly sweepIntervalMs?: number;
   /**
    * How long one call holds a completion before another may take it (a pod that died while
-   * putting the file together): 10 minutes by default.
+   * putting the file together), and the longest stall of putting the file together (no chunk read,
+   * no part written, no answer of the storage): 10 minutes by default.
    */
   readonly completionLeaseMs?: number;
   /** The folder of the temp files of `as: 'path'`; `<os.tmpdir()>/leyyo-chunked` by default. */
@@ -233,6 +234,21 @@ export class ChunkedUploader {
     if (this._hookRef !== undefined) {
       this._hook = await this._resolveHook(this._hookRef);
     }
+    const store: Partial<ChunkStore> = this.store;
+    if (
+      typeof store.settleCompletion !== 'function' ||
+      typeof store.removeInactive !== 'function'
+    ) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.store-completion-unsupported',
+        'The chunk store must support fenced completion',
+        {
+          uploader: this.name,
+          store: this.store.name,
+          fix: 'Upgrade the chunk store or implement atomic settleCompletion and removeInactive operations.',
+        },
+      );
+    }
     await this.store.open();
     this._isOpen = true;
     await this.sweep();
@@ -271,7 +287,7 @@ export class ChunkedUploader {
 
   /**
    * Removes the uploads that expired before `nowMs` (now by default, `now()`), with their chunks
-   * and the multipart uploads of their native parts, then what the store purges by itself
+   * and any open native multipart upload, then what the store purges by itself
    * (`ChunkStore.purge`); gives how many expired uploads it removed. The timer runs it; a test
    * calls it with a time.
    */
@@ -280,14 +296,15 @@ export class ChunkedUploader {
     const removed: string[] = [];
     for (;;) {
       const ids = await this.store.expired(at, SWEEP_BATCH);
+      const before = removed.length;
       for (const id of ids) {
-        const record = await this.store.find(id);
-        await this.store.remove(id);
-        // The multipart upload of native parts is given up (its object deleted once assembled).
-        await partCutter.discard(this, record);
-        removed.push(id);
+        const record = await this.store.removeInactive(id, at, true);
+        if (record !== undefined) {
+          await partCutter.discard(this, record);
+          removed.push(id);
+        }
       }
-      if (ids.length < SWEEP_BATCH) {
+      if (ids.length < SWEEP_BATCH || removed.length === before) {
         break;
       }
     }

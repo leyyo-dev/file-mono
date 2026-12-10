@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.7 (2026-12-10)
+
+File: per-stall completion deadline, stalled and corrupt upload errors, fenced multipart ownership
+
 ## 2.0.6 (2026-12-07)
 
 Docs: RECORD_TABLE_PREFIX, the new name of the record table prefix

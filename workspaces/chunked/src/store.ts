@@ -33,6 +33,7 @@ export interface ChunkedUploadRecord {
   readonly expiresAtMs: number;
   /** Until when the call completing it holds it, epoch milliseconds; another may take it after. */
   readonly claimedUntilMs?: number | undefined;
+  readonly completionClaim?: string | undefined;
   /** Where the last chunk started, to answer a repeat of it (a lost answer). */
   readonly lastStartBytes?: number | undefined;
   /** The SHA-256 of the last chunk (hex), to answer a repeat of it. */
@@ -98,6 +99,28 @@ export interface ChunkWrite {
   readonly expiresAtMs: number;
 }
 
+/** The terminal action of the holder of a completion claim. */
+export type ChunkCompletion =
+  | { readonly kind: 'release' }
+  | { readonly kind: 'discard' }
+  | {
+      readonly kind: 'finish';
+      readonly expiresAtMs: number;
+      readonly answer?: ChunkedUploadAnswer | undefined;
+    };
+
+/** Whether the upload can be removed without cancelling an active completion. */
+export function canRemoveUpload(
+  record: ChunkedUploadRecord,
+  nowMs: number,
+  expiredOnly: boolean,
+): boolean {
+  return (
+    (!expiredOnly || record.expiresAtMs <= nowMs) &&
+    (record.state !== 'completing' || (record.claimedUntilMs ?? 0) <= nowMs)
+  );
+}
+
 /**
  * Where the sessions and the chunks of chunked uploads live, shared by every pod: the next chunk
  * of an upload may reach any of them. The system records of any record store
@@ -131,7 +154,9 @@ export interface ChunkStore {
    * a claim that ended before `nowMs`, becomes `completing` until `untilMs`. `false` when another
    * call holds it or it is not complete.
    */
-  claim(id: string, nowMs: number, untilMs: number): Promise<boolean>;
+  claim(id: string, nowMs: number, untilMs: number, claim?: string): Promise<boolean>;
+  /** Atomically applies the outcome only while the same completion claim is recorded. */
+  settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean>;
   /**
    * Gives a claimed upload back (`uploading`), after its completion failed in a way a retry may
    * fix (the handler failed); its chunks stay.
@@ -157,12 +182,23 @@ export interface ChunkStore {
   parts(id: string): Promise<readonly ChunkPart[]>;
   /**
    * Marks the multipart upload of an upload assembled (`isAssembled`), before the completion puts
-   * its parts together. Nothing when the upload is gone or has none.
+   * its parts together. Returns false if the upload is missing, has no parts or lost the given claim.
+   * Check claim ownership atomically with the update.
    */
-  markAssembled(id: string): Promise<void>;
+  markAssembled(id: string, claim?: string): Promise<boolean>;
   /** Removes an upload, its chunks and its parts; nothing when it is gone. */
   remove(id: string): Promise<void>;
-  /** The ids of at most `limit` uploads that expired before `nowMs`. */
+  /** Removes an eligible upload atomically and returns the removed record for native cleanup. */
+  removeInactive(
+    id: string,
+    nowMs: number,
+    expiredOnly?: boolean,
+  ): Promise<ChunkedUploadRecord | undefined>;
+  /**
+   * The ids of at most `limit` uploads that expired before `nowMs` and that `removeInactive` may
+   * remove (`canRemoveUpload`): a `completing` one only once its claim ran out, so claimed uploads
+   * never fill a batch of the sweep.
+   */
   expired(nowMs: number, limit: number): Promise<readonly string[]>;
   /**
    * The store's clock in milliseconds since the epoch, so every pod judges expiry and claims by

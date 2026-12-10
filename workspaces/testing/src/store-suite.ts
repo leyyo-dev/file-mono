@@ -78,6 +78,87 @@ export function chunkStoreSuite(label: string, setup: ChunkStoreSuiteSetup): voi
       }
     };
 
+    test('[file-t198] expiry and termination recheck the record before removing it', async () => {
+      const store = await opened();
+      const upload = recordOf(2);
+      const cutoff = upload.createdAtMs + 100;
+      await store.create({ ...upload, expiresAtMs: cutoff });
+      assert.deepEqual(await store.expired(cutoff, 10), [upload.id]);
+      await appendAll(store, upload, [2]);
+      assert.equal(await store.removeInactive(upload.id, cutoff, true), undefined);
+      assert.deepEqual(await readAll(store, upload.id, 0), [1, 1]);
+
+      const expired = upload.expiresAtMs;
+      assert.equal(await store.claim(upload.id, expired - 10, expired + 100, 'current'), true);
+      assert.equal(await store.removeInactive(upload.id, expired, true), undefined);
+      assert.equal(await store.removeInactive(upload.id, expired), undefined);
+      assert.equal((await store.find(upload.id))?.completionClaim, 'current');
+
+      const removed = await store.removeInactive(upload.id, expired + 100, true);
+      assert.equal(removed?.completionClaim, 'current');
+      assert.equal(await store.find(upload.id), undefined);
+      assert.deepEqual(await readAll(store, upload.id, 0), []);
+    });
+
+    test('[file-t208] expired never lists an upload whose completion claim is live, so claims never fill a sweep batch', async () => {
+      const store = await opened();
+      // Far in the past, so uploads of the other tests never count.
+      const cutoff = Date.now() - 10_000_000_000;
+      const create = async (): Promise<string> => {
+        const upload = { ...recordOf(0), expiresAtMs: cutoff };
+        await store.create(upload);
+        return upload.id;
+      };
+      const claimed = [await create(), await create(), await create()];
+      for (const id of claimed) {
+        assert.equal(await store.claim(id, cutoff - 10, cutoff + 1_000, 'live'), true);
+      }
+      const lapsed = await create();
+      assert.equal(await store.claim(lapsed, cutoff - 10, cutoff + 50, 'lapsed'), true);
+      const idle = await create();
+      try {
+        const ids = await store.expired(cutoff + 100, 2);
+        assert.deepEqual([...ids].sort(), [idle, lapsed].sort());
+      } finally {
+        for (const id of [...claimed, lapsed, idle]) {
+          await store.remove(id);
+        }
+      }
+    });
+
+    test('[file-t191] an expired completion cannot release, finish or discard its replacement', async () => {
+      const store = await opened();
+      const upload = recordOf(3);
+      await store.create(upload);
+      await appendAll(store, upload, [3]);
+      const now = upload.createdAtMs;
+      assert.equal(await store.claim(upload.id, now, now + 100, 'old'), true);
+      assert.equal(await store.claim(upload.id, now + 101, now + 201, 'replacement'), true);
+      assert.equal(await store.settleCompletion(upload.id, 'old', { kind: 'release' }), false);
+      assert.equal(await store.settleCompletion(upload.id, 'old', { kind: 'discard' }), false);
+      assert.equal(
+        await store.settleCompletion(upload.id, 'old', {
+          kind: 'finish',
+          expiresAtMs: now + 600,
+        }),
+        false,
+      );
+      assert.equal((await store.find(upload.id))?.completionClaim, 'replacement');
+      assert.deepEqual(await readAll(store, upload.id, 0), [1, 1, 1]);
+      assert.equal(await store.claim(upload.id, now + 102, now + 202, 'third'), false);
+      assert.equal(
+        await store.settleCompletion(upload.id, 'replacement', {
+          kind: 'finish',
+          expiresAtMs: now + 600,
+          answer: { status: 204, headers: {} },
+        }),
+        true,
+      );
+      assert.equal(await store.settleCompletion(upload.id, 'old', { kind: 'release' }), false);
+      assert.equal((await store.find(upload.id))?.state, 'done');
+      assert.equal((await store.find(upload.id))?.answer?.status, 204);
+    });
+
     test('[file-t143] a record keeps its multipart upload, marked assembled on its own; one without has none', async () => {
       const store = await opened();
       const plain = recordOf(10);

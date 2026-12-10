@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+import { once } from 'node:events';
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
@@ -45,28 +47,47 @@ class FrameController {
 /**
  * The uploader of a case: a memory store and a memory bucket, connected or not. With `stallMs`
  * the bucket's put never reads its body (it gives up only when the body is destroyed), and the
- * completion lease of the uploader is `stallMs`. With `isDeaf` too, the put never settles, not
- * even when its body is destroyed.
+ * completion lease of the uploader is `stallMs`. Other stall modes hold the chunk read or the native put result.
  */
-const attach = async (isConnected: boolean, stallMs?: number, isDeaf = false): Promise<void> => {
+const attach = async (
+  isConnected: boolean,
+  stallMs?: number,
+  stall: 'no-read' | 'deaf' | 'after-body' | 'before-body' = 'no-read',
+): Promise<void> => {
   const bucket = BucketMemory.create('frames').configure({}).attach();
   if (isConnected) {
     await bucket.connect();
   }
   if (stallMs !== undefined) {
     Object.defineProperty(bucket, 'put', {
-      value: (_key: string, body: unknown): Promise<void> =>
-        new Promise((_resolve, reject) => {
-          if (isDeaf) {
+      value: async (_key: string, body: Readable): Promise<void> => {
+        if (stall === 'after-body') {
+          const ended = once(body, 'end');
+          body.resume();
+          await ended;
+        }
+        await new Promise<void>((_resolve, reject) => {
+          if (stall !== 'no-read') {
             return;
           }
-          (body as NodeJS.ReadableStream).once('close', () => {
+          body.once('close', () => {
             reject(new Error('the body was destroyed'));
           });
-        }),
+        });
+      },
     });
   }
-  const setup = ChunkedUploader.create().store(memoryChunkStore()).target('frames');
+  const store = memoryChunkStore();
+  if (stall === 'before-body') {
+    Object.defineProperty(store, 'chunks', {
+      value: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => new Promise<IteratorResult<Uint8Array>>(() => undefined),
+        }),
+      }),
+    });
+  }
+  const setup = ChunkedUploader.create().store(store).target('frames');
   (stallMs === undefined ? setup : setup.options({ completionLeaseMs: stallMs })).attach();
 };
 
@@ -84,11 +105,11 @@ describe('a route without an owner, over real HTTP', () => {
   const send = async (
     isConnected: boolean,
     stallMs?: number,
-    isDeaf = false,
+    stall: 'no-read' | 'deaf' | 'after-body' | 'before-body' = 'no-read',
   ): Promise<Response[]> => {
     config.load({ sources: [testTool.source({ DEPLOY_ENV: 'development' })] });
     const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
-    await attach(isConnected, stallMs, isDeaf);
+    await attach(isConnected, stallMs, stall);
     await chunkedUploaders.start();
     httpServer.mount({ controllers: [FrameController] });
     const base = `http://127.0.0.1:${String((await server.listen()).port)}`;
@@ -145,9 +166,25 @@ describe('a route without an owner, over real HTTP', () => {
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
   });
 
-  test('[file-t172] a put that ignores the end of its body holds the completion no longer than about twice completionLeaseMs', async () => {
+  test('[file-t193] a chunk read that never answers still times out', async () => {
     const startedMs = Date.now();
-    const answers = await send(true, 300, true);
+    const answers = await send(true, 300, 'before-body');
+    const last = answers.at(-1);
+    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
+  });
+
+  test('[file-t192] a put that reads all bytes and withholds its result still times out', async () => {
+    const startedMs = Date.now();
+    const answers = await send(true, 300, 'after-body');
+    const last = answers.at(-1);
+    assert.ok(last !== undefined && last.status >= 500, String(last?.status));
+    assert.ok(Date.now() - startedMs < REQUEST_MS / 2);
+  });
+
+  test('[file-t172] a put that ignores stream destruction still releases the completion wait', async () => {
+    const startedMs = Date.now();
+    const answers = await send(true, 300, 'deaf');
     const last = answers.at(-1);
     assert.ok(last !== undefined && last.status >= 500, String(last?.status));
     assert.ok(Date.now() - startedMs < REQUEST_MS / 2);

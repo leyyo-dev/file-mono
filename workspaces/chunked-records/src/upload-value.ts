@@ -59,6 +59,7 @@ class UploadValue {
       createdAtMs: Number(value['createdAtMs']),
       expiresAtMs: Number(value['expiresAtMs']),
       claimedUntilMs: this.numberOf(value['claimedUntilMs']),
+      completionClaim: this.textOf(value['completionClaim']),
       lastStartBytes: this.numberOf(value['lastStartBytes']),
       lastDigest: this.textOf(value['lastDigest']),
       answer: this._answerOf(value['answer']),

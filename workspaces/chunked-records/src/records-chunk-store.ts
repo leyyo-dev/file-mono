@@ -8,8 +8,10 @@ import {
   type StoreValue,
   type SystemRecord,
 } from '@leyyo/record';
+import { canRemoveUpload } from '@leyyo/file-chunked';
 import type {
   ChunkPart,
+  ChunkCompletion,
   ChunkWrite,
   ChunkedUploadAnswer,
   ChunkedUploadRecord,
@@ -219,7 +221,7 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     }
   }
 
-  async claim(id: string, nowMs: number, untilMs: number): Promise<boolean> {
+  async claim(id: string, nowMs: number, untilMs: number, claim?: string): Promise<boolean> {
     const found = await this.uploadRecords.get(id);
     if (found === undefined) {
       return false;
@@ -235,7 +237,7 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     try {
       await this.uploadRecords.update(
         id,
-        { ...value, state: 'completing', claimedUntilMs: untilMs },
+        { ...value, state: 'completing', claimedUntilMs: untilMs, completionClaim: claim ?? '' },
         found.revision,
       );
       return true;
@@ -247,33 +249,72 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     }
   }
 
+  async settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean> {
+    const owns = (value: StoreValue): boolean =>
+      value['state'] === 'completing' && value['completionClaim'] === claim;
+    if (outcome.kind === 'discard') {
+      if (!(await recordWrites.remove(this.uploadRecords, id, owns))) {
+        return false;
+      }
+    } else {
+      const updated = await recordWrites.change(this.uploadRecords, id, (value) => {
+        if (!owns(value)) {
+          return undefined;
+        }
+        if (outcome.kind === 'finish') {
+          return this._completed(value, outcome.expiresAtMs, outcome.answer);
+        }
+        const next: StoreValue = { ...value, state: 'uploading' };
+        delete next['claimedUntilMs'];
+        delete next['completionClaim'];
+        return next;
+      });
+      if (!updated || outcome.kind === 'release') {
+        return updated;
+      }
+    }
+    await this._dropChunks(id);
+    await keptParts.drop(this.partRecords, id);
+    return true;
+  }
+
   async release(id: string): Promise<void> {
     await recordWrites.change(this.uploadRecords, id, (value) => {
       const next: StoreValue = { ...value, state: 'uploading' };
       delete next['claimedUntilMs'];
+      delete next['completionClaim'];
       return next;
     });
   }
 
   async finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void> {
-    await recordWrites.change(this.uploadRecords, id, (value) => {
-      const next: StoreValue = {
-        ...value,
-        state: 'done',
-        expiresAtMs,
-        [KEPT_PATH]: expiresAtMs,
-      };
-      // The chunks go with the completion: a done upload has no chain to read.
-      delete next['claimedUntilMs'];
-      delete next['lastNonce'];
-      delete next['answer'];
-      if (answer !== undefined) {
-        next['answer'] = JSON.stringify(answer);
-      }
-      return next;
-    });
+    await recordWrites.change(this.uploadRecords, id, (value) =>
+      this._completed(value, expiresAtMs, answer),
+    );
     await this._dropChunks(id);
     await keptParts.drop(this.partRecords, id);
+  }
+
+  private _completed(
+    value: StoreValue,
+    expiresAtMs: number,
+    answer?: ChunkedUploadAnswer,
+  ): StoreValue {
+    const next: StoreValue = {
+      ...value,
+      state: 'done',
+      expiresAtMs,
+      [KEPT_PATH]: expiresAtMs,
+    };
+    // The chunks go with the completion: a done upload has no chain to read.
+    delete next['claimedUntilMs'];
+    delete next['completionClaim'];
+    delete next['lastNonce'];
+    delete next['answer'];
+    if (answer !== undefined) {
+      next['answer'] = JSON.stringify(answer);
+    }
+    return next;
   }
 
   /**
@@ -329,8 +370,14 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     return keptParts.list(this.partRecords, id);
   }
 
-  async markAssembled(id: string): Promise<void> {
-    await recordWrites.change(this.uploadRecords, id, (value) => {
+  markAssembled(id: string, claim?: string): Promise<boolean> {
+    return recordWrites.change(this.uploadRecords, id, (value) => {
+      if (
+        claim !== undefined &&
+        (value['state'] !== 'completing' || value['completionClaim'] !== claim)
+      ) {
+        return undefined;
+      }
       const multipart = uploadValue.multipartOf(value['multipart']);
       return multipart === undefined
         ? undefined
@@ -344,20 +391,60 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     await recordWrites.remove(this.uploadRecords, id);
   }
 
+  async removeInactive(
+    id: string,
+    nowMs: number,
+    expiredOnly = false,
+  ): Promise<ChunkedUploadRecord | undefined> {
+    let candidate: ChunkedUploadRecord | undefined;
+    const removed = await recordWrites.remove(this.uploadRecords, id, (value) => {
+      candidate = uploadValue.recordOf(value);
+      return canRemoveUpload(candidate, nowMs, expiredOnly);
+    });
+    if (!removed) {
+      return undefined;
+    }
+    await this._dropChunks(id);
+    await keptParts.drop(this.partRecords, id);
+    return candidate;
+  }
+
   /**
    * The uploads still `uploading` or `completing` whose expiry is at or before `nowMs`, on the
    * index `expiry`; the `done` ones go by `purge`, without the uploader.
    */
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
-    const found = await this.uploadRecords.find({
-      where: [
-        { path: 'state', op: 'in', values: ['uploading', 'completing'] },
-        { path: 'expiresAtMs', op: 'lte', values: [nowMs] },
-      ],
-      orderBy: [{ path: 'expiresAtMs', direction: 'asc' }],
-      limit: Math.min(Math.max(1, limit), RECORD_MAX_LIMIT),
-    });
-    return found.map((r) => r.key);
+    const size = Math.min(Math.max(1, limit), RECORD_MAX_LIMIT);
+    const query = (state: string, offset: number) =>
+      this.uploadRecords.find({
+        where: [
+          { path: 'state', op: 'eq', values: [state] },
+          { path: 'expiresAtMs', op: 'lte', values: [nowMs] },
+        ],
+        orderBy: [{ path: 'expiresAtMs', direction: 'asc' }],
+        limit: size,
+        offset,
+      });
+    const found = [...(await query('uploading', 0))];
+    // A completing upload counts once its claim ran out (`canRemoveUpload`, as `removeInactive`
+    // checks); the claim is no index field, so the claimed ones are skipped page by page.
+    let removable = 0;
+    for (let offset = 0; removable < size; offset += size) {
+      const page = await query('completing', offset);
+      for (const r of page) {
+        if (removable < size && canRemoveUpload(uploadValue.recordOf(r.value), nowMs, true)) {
+          found.push(r);
+          removable++;
+        }
+      }
+      if (page.length < size) {
+        break;
+      }
+    }
+    return found
+      .sort((a, b) => Number(a.value['expiresAtMs']) - Number(b.value['expiresAtMs']))
+      .slice(0, size)
+      .map((r) => r.key);
   }
 
   /**

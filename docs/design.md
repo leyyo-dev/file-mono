@@ -53,8 +53,11 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
     replaces its part).
   - The record is marked `isAssembled` before `completeMultipart`: from then on the object may
     exist. A failed handler keeps the object (its parts are consumed), and the repeat of the last
-    chunk finds the multipart upload gone and takes the object when its size is the upload's; the
-    removal of an upload not `done` deletes the object of an assembled one. A multipart upload lost
+    chunk finds the multipart upload gone and takes the object when its size is the upload's.
+    Expiry and explicit termination abort the multipart upload by ID. They leave the final key
+    alone after an attempted completion because the key may now refer to a different object.
+    Cleanup of those objects requires a bucket lifecycle or an ownership-aware reconciliation.
+    A multipart upload lost
     before the completion (a lifecycle rule of the storage), or chunks of a part that are gone,
     end the upload with 404.
   - The head of the probe is read back from the object with a ranged `get` after the completion,
@@ -243,6 +246,14 @@ lookup? }`, where the file went but never its bytes (`bytes`, `path` die with th
   now ends on `drain`, on `close` (the put failed: its error is the answer, 503 for an unavailable
   bucket) or after the uploader's `completionLeaseMs`, past which another call may take the
   completion over anyway. The temp file of `as: 'path'` waits the same way.
+- `completionLeaseMs` bounds each stall of an assembly, never the whole of it (2026-12-10): every
+  chunk read or taken by the put, every native part written renews the wait (`StallDeadline`), so
+  a slow but progressing large upload completes; a read, a part write or a storage call that hangs
+  for the lease fails with `ChunkedUploadStalledError` (504) and the upload is kept for a repeat.
+  `putPart` of `@leyyo/bucket` takes no signal: a hung part write is left behind at its stall, so
+  it never holds the upload's writer slot of the pod; its late write may still land (see the
+  cursor check of the part cutter). Stored bytes that do not add up to the length are
+  `ChunkedUploadCorruptError` (409) and end the upload like a lost part.
 - A chunk is read from `rawBody` first (the bytes as sent), else the body as bytes, an
   `ArrayBuffer` or a text: a server that took the body for text (the in-memory server given
   `rawBody` only) no longer hands over 0 bytes.

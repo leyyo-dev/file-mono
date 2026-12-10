@@ -1,6 +1,8 @@
 import { DeveloperError } from '@leyyo/core';
+import { canRemoveUpload } from '../store.ts';
 import type {
   ChunkPart,
+  ChunkCompletion,
   ChunkStore,
   ChunkWrite,
   ChunkedUploadAnswer,
@@ -81,7 +83,7 @@ class MemoryChunkStore implements ChunkStore {
     return Promise.resolve(true);
   }
 
-  claim(id: string, nowMs: number, untilMs: number): Promise<boolean> {
+  claim(id: string, nowMs: number, untilMs: number, claim?: string): Promise<boolean> {
     const entry = this._entries.get(id);
     const record = entry?.record;
     if (
@@ -95,14 +97,43 @@ class MemoryChunkStore implements ChunkStore {
     ) {
       return Promise.resolve(false);
     }
-    entry.record = { ...record, state: 'completing', claimedUntilMs: untilMs };
+    entry.record = {
+      ...record,
+      state: 'completing',
+      claimedUntilMs: untilMs,
+      completionClaim: claim,
+    };
     return Promise.resolve(true);
+  }
+
+  async settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean> {
+    const record = this._entries.get(id)?.record;
+    if (record?.state !== 'completing' || record.completionClaim !== claim) {
+      return false;
+    }
+    switch (outcome.kind) {
+      case 'release':
+        await this.release(id);
+        break;
+      case 'discard':
+        await this.remove(id);
+        break;
+      case 'finish':
+        await this.finish(id, outcome.expiresAtMs, outcome.answer);
+        break;
+    }
+    return true;
   }
 
   release(id: string): Promise<void> {
     const entry = this._entries.get(id);
     if (entry !== undefined) {
-      entry.record = { ...entry.record, state: 'uploading', claimedUntilMs: undefined };
+      entry.record = {
+        ...entry.record,
+        state: 'uploading',
+        claimedUntilMs: undefined,
+        completionClaim: undefined,
+      };
     }
     return Promise.resolve();
   }
@@ -116,6 +147,7 @@ class MemoryChunkStore implements ChunkStore {
         ...entry.record,
         state: 'done',
         claimedUntilMs: undefined,
+        completionClaim: undefined,
         expiresAtMs,
         answer: answer === undefined ? undefined : { ...answer, headers: { ...answer.headers } },
       };
@@ -163,18 +195,37 @@ class MemoryChunkStore implements ChunkStore {
     );
   }
 
-  markAssembled(id: string): Promise<void> {
+  markAssembled(id: string, claim?: string): Promise<boolean> {
     const entry = this._entries.get(id);
     const multipart = entry?.record.multipart;
-    if (entry !== undefined && multipart !== undefined) {
-      entry.record = { ...entry.record, multipart: { ...multipart, isAssembled: true } };
+    if (
+      entry === undefined ||
+      multipart === undefined ||
+      (claim !== undefined &&
+        (entry.record.state !== 'completing' || entry.record.completionClaim !== claim))
+    ) {
+      return Promise.resolve(false);
     }
-    return Promise.resolve();
+    entry.record = { ...entry.record, multipart: { ...multipart, isAssembled: true } };
+    return Promise.resolve(true);
   }
 
   remove(id: string): Promise<void> {
     this._entries.delete(id);
     return Promise.resolve();
+  }
+
+  removeInactive(
+    id: string,
+    nowMs: number,
+    expiredOnly = false,
+  ): Promise<ChunkedUploadRecord | undefined> {
+    const record = this._entries.get(id)?.record;
+    if (record === undefined || !canRemoveUpload(record, nowMs, expiredOnly)) {
+      return Promise.resolve(undefined);
+    }
+    this._entries.delete(id);
+    return Promise.resolve(record);
   }
 
   expired(nowMs: number, limit: number): Promise<readonly string[]> {
@@ -183,7 +234,7 @@ class MemoryChunkStore implements ChunkStore {
       if (ids.length >= limit) {
         break;
       }
-      if (record.expiresAtMs <= nowMs) {
+      if (canRemoveUpload(record, nowMs, true)) {
         ids.push(record.id);
       }
     }

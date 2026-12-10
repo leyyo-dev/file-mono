@@ -27,6 +27,7 @@ import { ChunkMediaTypeError } from './errors/chunk-media-type.error.ts';
 import { ChunkPastLengthError } from './errors/chunk-past-length.error.ts';
 import { ChunkTooLargeError } from './errors/chunk-too-large.error.ts';
 import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
+import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
 import { ChunkedUploadLimitError } from './errors/chunked-upload-limit.error.ts';
 import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.error.ts';
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
@@ -272,14 +273,11 @@ class UploadFlow {
   /** `DELETE`: removes the upload and its chunks; 204. */
   private async _terminate(call: Call): Promise<unknown> {
     const record = await this._find(call);
-    if (
-      record.state === 'completing' &&
-      (record.claimedUntilMs ?? 0) > (await call.uploader.now())
-    ) {
+    const removed = await call.uploader.store.removeInactive(record.id, await call.uploader.now());
+    if (removed === undefined && (await call.uploader.store.find(record.id)) !== undefined) {
       throw new ChunkedUploadBusyError();
     }
-    await call.uploader.store.remove(record.id);
-    await partCutter.discard(call.uploader, record);
+    await partCutter.discard(call.uploader, removed);
     call.response.setStatus(204);
     return undefined;
   }
@@ -420,10 +418,13 @@ class UploadFlow {
     ) {
       throw new ChunkedUploadNotFoundError();
     }
-    if (record.expiresAtMs <= (await uploader.now())) {
-      await uploader.store.remove(id);
-      await partCutter.discard(uploader, record);
-      await uploadEvents.emit(uploader, 'expired', { uploader: uploader.name, ids: [id] });
+    const now = await uploader.now();
+    if (record.expiresAtMs <= now) {
+      const removed = await uploader.store.removeInactive(id, now, true);
+      if (removed !== undefined) {
+        await partCutter.discard(uploader, removed);
+        await uploadEvents.emit(uploader, 'expired', { uploader: uploader.name, ids: [id] });
+      }
       throw new ChunkedUploadNotFoundError();
     }
     return record;
@@ -438,13 +439,14 @@ class UploadFlow {
   private async _complete(call: Call, record: ChunkedUploadRecord): Promise<unknown> {
     const { uploader } = call;
     const nowMs = await uploader.now();
-    if (
-      !(await uploader.store.claim(record.id, nowMs, nowMs + uploader.settings.completionLeaseMs))
-    ) {
+    const claimUntil = nowMs + uploader.settings.completionLeaseMs;
+    const claim = randomBytes(18).toString('base64url');
+    if (!(await uploader.store.claim(record.id, nowMs, claimUntil, claim))) {
       throw new ChunkedUploadBusyError();
     }
     let written: Written | undefined;
     let isDone = false;
+    let mayDeleteObject = false;
     // Set when the content broke its rules (a property: the catch below reads it).
     const stage: { isRefused: boolean } = { isRefused: false };
     try {
@@ -452,17 +454,25 @@ class UploadFlow {
       let checked: unknown;
       let storedType: string;
       try {
-        written = await chunkAssembler.assemble(call, record, fileProber.headBytes);
+        written = await chunkAssembler.assemble(
+          call,
+          { ...record, completionClaim: claim },
+          fileProber.headBytes,
+        );
         probe = await fileProber.probe(written.head, written.sizeBytes);
         ({ storedType, checked } = await this._checkContent(call, record, written, probe));
       } catch (e) {
-        // The parts or the chunks of native parts are gone, the content contradicts its declared
-        // type or breaks the rules: a retry cannot complete it either.
+        // The parts or the chunks of native parts are gone or do not add up to the length, the
+        // content contradicts its declared type or breaks the rules: a retry cannot complete it.
         stage.isRefused =
           e instanceof ChunkedUploadNotFoundError ||
+          e instanceof ChunkedUploadCorruptError ||
           e instanceof FileTypeMismatchError ||
           e instanceof ValidationError;
         throw e;
+      }
+      if ((await uploader.store.find(record.id))?.completionClaim !== claim) {
+        throw new ChunkedUploadBusyError();
       }
       const lookup = await this._save(call, record, written, storedType);
       const file = chunkAssembler.fileOf(call, record, written, {
@@ -477,11 +487,16 @@ class UploadFlow {
       const status = result === undefined ? 204 : 200;
       const headers = { 'Upload-Offset': String(record.lengthBytes) };
       const kept = answerKeeper.keep(call, { status, headers }, result);
-      await uploader.store.finish(
-        record.id,
-        (await uploader.now()) + uploader.settings.doneKeepMs,
-        kept,
-      );
+      if (
+        !(await uploader.store.settleCompletion(record.id, claim, {
+          kind: 'finish',
+          expiresAtMs: (await uploader.now()) + uploader.settings.doneKeepMs,
+          answer: kept,
+        }))
+      ) {
+        await this._dropOrphan(call, record, lookup);
+        throw new ChunkedUploadBusyError();
+      }
       isDone = true;
       await uploadEvents.emit(uploader, 'completed', uploadEvents.completedOf(record, file));
       call.response.setStatus(status);
@@ -493,16 +508,63 @@ class UploadFlow {
         // The content broke its rules: a retry gives the same bytes, so the upload is gone.
         // Read again: the completion may have marked its multipart upload assembled.
         const now = (await uploader.store.find(record.id)) ?? record;
-        await uploader.store.remove(record.id);
-        await partCutter.discard(uploader, now);
+        mayDeleteObject = await uploader.store.settleCompletion(record.id, claim, {
+          kind: 'discard',
+        });
+        if (mayDeleteObject) {
+          await partCutter.discard(uploader, now, written?.isNative === true);
+        }
       } else {
-        await uploader.store.release(record.id);
+        mayDeleteObject = await uploader.store.settleCompletion(record.id, claim, {
+          kind: 'release',
+        });
       }
       throw e;
     } finally {
       if (written !== undefined) {
-        await chunkAssembler.cleanUp(call, written, isDone);
+        await chunkAssembler.cleanUp(call, written, isDone || !mayDeleteObject);
       }
+    }
+  }
+
+  /**
+   * The claim ran out between `_save` and the finish, and another call took the upload over or
+   * removed it. While the upload is there (taken over, or finished by the other call) the saved
+   * file is the other call's too: `save` answers the same file for the upload's idempotency key.
+   * Once the upload is gone nobody completes it: the file is deleted when the service shows it
+   * still `newly` (no record claimed it, the handler's records included); otherwise, or without
+   * `info` in the hook, it is left to the service's expiry of `newly` files and logged.
+   */
+  private async _dropOrphan(
+    call: Call,
+    record: ChunkedUploadRecord,
+    lookup: FileLookup | undefined,
+  ): Promise<void> {
+    const { uploader } = call;
+    if (lookup === undefined) {
+      return;
+    }
+    const fields = { uploader: uploader.name, upload: record.id, file: lookup.id };
+    try {
+      if ((await uploader.store.find(record.id)) !== undefined) {
+        return;
+      }
+      const { hook } = uploader;
+      const info = hook.hasInfo ? await hook.info(lookup.id) : undefined;
+      if (info?.state === 'newly' && info.owners.length === 0) {
+        await hook.delete([lookup.id]);
+        log.warn('the saved file of a completion that lost its claim was deleted', fields);
+        return;
+      }
+      log.warn(
+        'the saved file of a completion that lost its claim was left to the service',
+        fields,
+      );
+    } catch (e) {
+      log.warn('the saved file of a completion that lost its claim could not be removed', {
+        ...fields,
+        error: e,
+      });
     }
   }
 

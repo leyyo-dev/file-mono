@@ -1,7 +1,10 @@
 import type { BucketBase, BucketMultipart } from '@leyyo/bucket';
-import { logger } from '@leyyo/core';
+import { logger, ServiceUnavailableError } from '@leyyo/core';
 import type { ChunkedUploader } from './chunked-uploader.ts';
+import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
+import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
 import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.error.ts';
+import { StallDeadline } from './stall-deadline.ts';
 import type { ChunkPart, ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.PartCutter');
@@ -28,6 +31,83 @@ interface AssembledObject {
  * of them, and the completion only writes the rest as the last part and puts the parts together.
  */
 class PartCutter {
+  private readonly _writes = new WeakMap<
+    ChunkedUploader,
+    Map<string, Promise<readonly ChunkPart[]>>
+  >();
+
+  private _openWrites(uploader: ChunkedUploader): Map<string, Promise<readonly ChunkPart[]>> {
+    let writes = this._writes.get(uploader);
+    if (writes === undefined) {
+      writes = new Map();
+      this._writes.set(uploader, writes);
+    }
+    return writes;
+  }
+
+  private _startCut(
+    uploader: ChunkedUploader,
+    record: ChunkedUploadRecord,
+    multipart: ChunkedUploadMultipart,
+    options: { readonly isLast: boolean; readonly deadline: StallDeadline },
+  ): Promise<readonly ChunkPart[]> | undefined {
+    const writes = this._openWrites(uploader);
+    if (writes.has(record.id)) {
+      return undefined;
+    }
+    const running = Promise.resolve()
+      .then(() => this.cut(uploader, record, multipart, options))
+      .finally(() => {
+        writes.delete(record.id);
+      });
+    writes.set(record.id, running);
+    return running;
+  }
+
+  /**
+   * Cancellation ends the caller's wait. The slot belongs to the cut until it settles; the cut is
+   * bound to its own deadline, so a hung read or part write releases it at its stall.
+   */
+  private async _wait(
+    running: Promise<readonly ChunkPart[]>,
+    signal: AbortSignal,
+  ): Promise<readonly ChunkPart[]> {
+    signal.throwIfAborted();
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = (): void => {
+      cancelled.reject(signal.reason);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      return await Promise.race([running, cancelled.promise]);
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  private async _finalCut(
+    uploader: ChunkedUploader,
+    record: ChunkedUploadRecord,
+    multipart: ChunkedUploadMultipart,
+    deadline: StallDeadline,
+  ): Promise<readonly ChunkPart[]> {
+    const { signal } = deadline;
+    const writes = this._openWrites(uploader);
+    for (;;) {
+      signal.throwIfAborted();
+      const running = writes.get(record.id);
+      if (running === undefined) {
+        const started = this._startCut(uploader, record, multipart, { isLast: true, deadline });
+        if (started !== undefined) {
+          return this._wait(started, signal);
+        }
+      } else {
+        // After an early write failed, retry the same bytes from the store.
+        await this._wait(running, signal).catch(() => undefined);
+      }
+    }
+  }
+
   /**
    * The size of the parts of an upload of `lengthBytes` to the bucket, or `undefined` when its
    * chunks are put together at the end: a bucket without multipart uploads, or a file that fits in
@@ -51,15 +131,20 @@ class PartCutter {
   /**
    * Writes the full parts the store holds the chunks of to the bucket, each kept in the store with
    * its chunks dropped; with `isLast` the rest too, as the last part. Gives every part, by number.
+   * Each part read and written renews `deadline`; a read or a part write that stalls past it is
+   * left behind and the cut fails with the deadline's reason (`putPart` takes no signal, so a late
+   * write of that part may still land; the cursor check below keeps it out of a later part).
    */
   async cut(
     uploader: ChunkedUploader,
     record: ChunkedUploadRecord,
     multipart: ChunkedUploadMultipart,
-    isLast: boolean,
+    options: { readonly isLast: boolean; readonly deadline: StallDeadline },
   ): Promise<readonly ChunkPart[]> {
+    const { isLast, deadline } = options;
+    const { signal } = deadline;
     const { store } = uploader;
-    const parts = [...(await store.parts(record.id))];
+    let parts = [...(await store.parts(record.id))];
     let doneBytes = parts.reduce((sum, p) => sum + p.sizeBytes, 0);
     const upload: BucketMultipart = { key: multipart.key, uploadId: multipart.uploadId };
     for (;;) {
@@ -68,12 +153,36 @@ class PartCutter {
         return parts;
       }
       const size = Math.min(left, multipart.partBytes);
-      const bytes = await this._read(uploader, record.id, doneBytes, size);
-      const written = await uploader.target.putPart(upload, parts.length + 1, bytes);
+      signal.throwIfAborted();
+      const reading = await deadline
+        .bound(this._read(uploader, record.id, { fromBytes: doneBytes, size }, signal))
+        .then(
+          (bytes) => ({ kind: 'read' as const, bytes }),
+          (error: unknown) => ({ kind: 'failed' as const, error }),
+        );
+      signal.throwIfAborted();
+      deadline.renew();
+      // Another cutter can keep a part and drop its chunks during the read. In that case the
+      // iterator can fail or begin at the next part, so discard this read before writing to the bucket.
+      const current = await store.parts(record.id);
+      if (current.length > parts.length) {
+        parts = [...current];
+        doneBytes = parts.reduce((sum, part) => sum + part.sizeBytes, 0);
+        continue;
+      }
+      if (reading.kind === 'failed') {
+        throw reading.error;
+      }
+      signal.throwIfAborted();
+      const written = await deadline.bound(
+        uploader.target.putPart(upload, parts.length + 1, reading.bytes),
+      );
+      signal.throwIfAborted();
       const part: ChunkPart = { ...written, endBytes: doneBytes + size };
       await store.keepPart(record.id, part);
       parts.push(part);
       doneBytes += size;
+      deadline.renew();
     }
   }
 
@@ -86,13 +195,21 @@ class PartCutter {
     record: ChunkedUploadRecord,
     multipart: ChunkedUploadMultipart,
   ): Promise<void> {
+    const deadline = new StallDeadline(uploader.settings.completionLeaseMs);
+    const started = this._startCut(uploader, record, multipart, { isLast: false, deadline });
+    if (started === undefined) {
+      deadline.stop();
+      return;
+    }
     try {
-      await this.cut(uploader, record, multipart, false);
+      await this._wait(started, deadline.signal);
     } catch (e) {
       log.warn('a part of a chunked upload could not be written; the next chunk tries again', {
         uploader: uploader.name,
         error: e,
       });
+    } finally {
+      deadline.stop();
     }
   }
 
@@ -108,19 +225,24 @@ class PartCutter {
     uploader: ChunkedUploader,
     record: ChunkedUploadRecord,
     multipart: ChunkedUploadMultipart,
-    headBytes: number,
+    options: { readonly headBytes: number; readonly deadline: StallDeadline },
   ): Promise<AssembledObject> {
+    const { headBytes, deadline } = options;
+    const { signal } = deadline;
     const bucket = uploader.target;
     const upload: BucketMultipart = { key: multipart.key, uploadId: multipart.uploadId };
     try {
-      const parts = await this.cut(uploader, record, multipart, true);
-      if (multipart.isAssembled !== true) {
-        await uploader.store.markAssembled(record.id);
+      const parts = await this._finalCut(uploader, record, multipart, deadline);
+      signal.throwIfAborted();
+      if (!(await uploader.store.markAssembled(record.id, record.completionClaim))) {
+        throw new ChunkedUploadBusyError();
       }
+      signal.throwIfAborted();
       await bucket.completeMultipart(
         upload,
         parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag, sizeBytes: p.sizeBytes })),
       );
+      deadline.renew();
     } catch (e) {
       if (!this._isGone(e)) {
         throw e;
@@ -130,24 +252,35 @@ class PartCutter {
         throw new ChunkedUploadNotFoundError();
       }
     }
+    signal.throwIfAborted();
     let object: AssembledObject;
     try {
-      object = await this._head(bucket, multipart.key, headBytes);
+      object = await this._head(bucket, multipart.key, headBytes, signal);
     } catch (e) {
-      throw this._isGone(e) ? new ChunkedUploadNotFoundError() : e;
+      if (!this._isGone(e)) {
+        throw e;
+      }
+      if (multipart.isAssembled === true) {
+        // A previous completion may still reach the bucket. Keep the upload retryable.
+        throw ServiceUnavailableError.from(e, { op: 'completeMultipart' });
+      }
+      throw new ChunkedUploadNotFoundError();
     }
     if (object.sizeBytes !== record.lengthBytes) {
-      throw new ChunkedUploadNotFoundError();
+      throw new ChunkedUploadCorruptError({ lengthBytes: record.lengthBytes });
     }
     return object;
   }
 
   /**
-   * Gives up the multipart upload of an upload that is removed before it is done: aborts it, and
-   * deletes its object once assembled. A failure is logged, not thrown; the storage removes the
-   * parts of an upload left open by its own rule.
+   * Aborts the named multipart upload. Expiry and termination cannot prove which upload wrote
+   * the object at a shared key, so only a caller rejecting its confirmed write asks to delete it.
    */
-  async discard(uploader: ChunkedUploader, record: ChunkedUploadRecord | undefined): Promise<void> {
+  async discard(
+    uploader: ChunkedUploader,
+    record: ChunkedUploadRecord | undefined,
+    confirmedObject = false,
+  ): Promise<void> {
     const multipart = record?.multipart;
     if (record === undefined || multipart === undefined || record.state === 'done') {
       return;
@@ -155,7 +288,7 @@ class PartCutter {
     try {
       const bucket = uploader.target;
       await bucket.abortMultipart({ key: multipart.key, uploadId: multipart.uploadId });
-      if (multipart.isAssembled === true) {
+      if (confirmedObject) {
         await bucket.delete(multipart.key);
       }
     } catch (e) {
@@ -164,18 +297,26 @@ class PartCutter {
         error: e,
       });
     }
+    if (!confirmedObject && multipart.isAssembled === true) {
+      log.warn('the object of an unconfirmed multipart completion was left in storage', {
+        uploader: uploader.name,
+        upload: record.id,
+      });
+    }
   }
 
   /** `size` bytes of the chunks of an upload from `fromBytes`, as one part. */
   private async _read(
     uploader: ChunkedUploader,
     id: string,
-    fromBytes: number,
-    size: number,
+    range: { readonly fromBytes: number; readonly size: number },
+    signal?: AbortSignal,
   ): Promise<Uint8Array> {
+    const { fromBytes, size } = range;
     const bytes = new Uint8Array(size);
     let filled = 0;
     for await (const chunk of uploader.store.chunks(id, fromBytes)) {
+      signal?.throwIfAborted();
       const take = chunk.subarray(0, size - filled);
       bytes.set(take, filled);
       filled += take.length;
@@ -197,16 +338,41 @@ class PartCutter {
     bucket: BucketBase,
     key: string,
     headBytes: number,
+    signal: AbortSignal,
   ): Promise<AssembledObject> {
     const object = await bucket.get(key, { range: { start: 0, end: headBytes - 1 } });
-    const parts: Uint8Array[] = [];
-    for await (const chunk of object.body) {
-      parts.push(chunk);
-    }
-    return {
-      sizeBytes: object.info.size,
-      head: new Uint8Array(Buffer.concat(parts)).subarray(0, headBytes),
+    const reader = object.body.getReader();
+    const head = new Uint8Array(headBytes);
+    let filled = 0;
+    let ended = false;
+    const cancel = (): void => {
+      void reader.cancel().catch(() => undefined);
     };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (signal.aborted) {
+        cancel();
+        signal.throwIfAborted();
+      }
+      while (filled < head.length) {
+        const chunk = await reader.read();
+        signal.throwIfAborted();
+        if (chunk.done) {
+          ended = true;
+          break;
+        }
+        const prefix = chunk.value.subarray(0, head.length - filled);
+        head.set(prefix, filled);
+        filled += prefix.length;
+      }
+      return { sizeBytes: object.info.size, head: head.subarray(0, filled) };
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (!ended && !signal.aborted) {
+        cancel();
+      }
+      reader.releaseLock();
+    }
   }
 }
 

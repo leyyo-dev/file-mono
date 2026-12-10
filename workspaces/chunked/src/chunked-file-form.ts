@@ -5,5 +5,7 @@ const ITEMS = ['bucket', 'buffer', 'path'] as const;
  * of the uploader, `buffer` its bytes in memory, `path` a temp file of its own.
  */
 export type ChunkedFileForm = (typeof ITEMS)[number];
+/** The largest file `as: 'buffer'` may hold in memory: 256 MiB. */
+export const CHUNKED_BUFFER_MAX_BYTES = 268_435_456;
 /** Every value of `ChunkedFileForm`. */
 export const ChunkedFileFormItems: readonly [ChunkedFileForm, ...ChunkedFileForm[]] = ITEMS;

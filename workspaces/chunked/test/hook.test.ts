@@ -1,4 +1,4 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config, Field, Output, provider, type HandlerContext } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -124,6 +124,92 @@ const patchAt = (url: string): Promise<Response> =>
   });
 
 describe('chunked uploads through a file hook', () => {
+  test('[file-t196] a file hook opens the bucket stream lazily and cancels it on early exit', async () => {
+    const cancelled = vi.fn();
+    const seenChunks: Uint8Array[] = [];
+    let opened = 0;
+    const base = await start(async () => {
+      const bucket = BucketMemory.create('frames').configure({}).attach();
+      await bucket.connect();
+      const get = bucket.get.bind(bucket);
+      vi.spyOn(bucket, 'read').mockRejectedValue(new Error('whole object reads are forbidden'));
+      vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+        opened++;
+        const object = await get(key, options);
+        await object.body.cancel();
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(PNG.subarray(0, 4)));
+            controller.enqueue(new Uint8Array(PNG.subarray(4)));
+          },
+          cancel: cancelled,
+        });
+        return { ...object, body };
+      });
+      const hook = FileHookMemory.create().attach();
+      const save = hook.save.bind(hook);
+      vi.spyOn(hook, 'save').mockImplementation(async (content, input) => {
+        assert.equal(opened, 0);
+        assert.equal(input.location?.bucket, 'frames');
+        assert.ok(!(content instanceof Uint8Array));
+        for await (const bytes of content) {
+          seenChunks.push(bytes);
+          break;
+        }
+        const first = seenChunks[0];
+        assert.ok(first);
+        async function* selected(): AsyncGenerator<Uint8Array> {
+          assert.ok(first);
+          yield await Promise.resolve(first);
+        }
+        return save(selected(), input);
+      });
+      ChunkedUploader.create().store(memoryChunkStore()).target('frames').hook(hook).attach();
+    });
+    const res = await upload(base, '/plain');
+    assert.equal(res.status, 200);
+    assert.deepEqual(seenChunks, [new Uint8Array(PNG.subarray(0, 4))]);
+    assert.equal(opened, 1);
+    assert.equal(cancelled.mock.calls.length, 1);
+  });
+
+  test('[file-t209] a completion that loses its claim after save deletes the file of a removed upload; a taken-over one keeps it', async () => {
+    const store = memoryChunkStore();
+    let hook: FileHookMemory | undefined;
+    const saved: string[] = [];
+    let loseClaim: (id: string) => Promise<void> = () => Promise.resolve();
+    const base = await start(async () => {
+      const bucket = BucketMemory.create('frames').configure({}).attach();
+      await bucket.connect();
+      hook = FileHookMemory.create().attach();
+      const save = hook.save.bind(hook);
+      vi.spyOn(hook, 'save').mockImplementation(async (content, input) => {
+        const lookup = await save(content, input);
+        saved.push(lookup.id);
+        // The claim runs out right after the save.
+        await loseClaim(input.idempotencyKey ?? '');
+        return lookup;
+      });
+      ChunkedUploader.create().store(store).target('frames').hook(hook).attach();
+    });
+
+    loseClaim = (id) => store.remove(id);
+    const removed = await upload(base, '/plain');
+    assert.equal(removed.status, 423);
+    assert.equal(saved.length, 1);
+    assert.equal(await hook?.info(saved[0] ?? ''), undefined);
+
+    // Another call took the upload over: its save answers the same file, which stays.
+    loseClaim = async (id) => {
+      const later = Date.now() + 3_600_000;
+      assert.equal(await store.claim(id, later, later + 1_000, 'other'), true);
+    };
+    const taken = await upload(base, '/plain');
+    assert.equal(taken.status, 423);
+    assert.equal(saved.length, 2);
+    testMatch.like(await hook?.info(saved[1] ?? ''), { state: 'newly' });
+  });
+
   test('[file-t62] with a target, the bytes go to the bucket, the hook saves a newly file and the answer is its lookup', async () => {
     let hook: FileHookMemory | undefined;
     const base = await start(async () => {
