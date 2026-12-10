@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.14 (2026-12-10)
+
+file-chunked: HEAD waits for the chunk of its upload being written
+
 ## 0.2.13 (2026-12-10)
 
 file: renew the completion claim while saving, HEAD completes an upload stuck at full offset, memory chunk store refused in production, content sniff of @leyyo/file-probe, cut chunks documented

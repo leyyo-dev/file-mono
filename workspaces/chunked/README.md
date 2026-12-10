@@ -123,7 +123,10 @@ Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
 
 A chunk whose body is cut (the client went, the server cut a stalled request) keeps the bytes that
 arrived before the cut, as tus servers do: `@leyyo/server` hands them to the `PATCH` route, which
-appends them and moves the offset, so `HEAD` reports it and the client sends only the rest. Every
+appends them and moves the offset, so `HEAD` reports it and the client sends only the rest. A
+`HEAD` that comes while a chunk of its upload is being written in the same process waits for that
+write, so a client asking right after a cut gets the offset after the cut, never the one before
+it (file-t232); a write on another pod is not waited for. Every
 store keeps a cut chunk as it is, also with native parts: the chunks wait in the chunk store until
 a whole part of `partBytes` is cut from them, so the bucket's minimum part size never meets a cut
 chunk. It needs a `@leyyo/server` that keeps cut chunks (the release after 2.0.78); an older one

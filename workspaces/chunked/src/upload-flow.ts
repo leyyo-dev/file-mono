@@ -68,6 +68,14 @@ interface SentChunk {
  * @see https://tus.io/protocols/resumable-upload
  */
 class UploadFlow {
+  /**
+   * The chunk of each upload being written in this process: from the start of its `PATCH` until
+   * its bytes are in the store. `HEAD` waits for it, so an offset asked right after a cut chunk
+   * already counts the bytes that arrived (vs-nestjs, 2026-12-10: the old offset for about 15 ms,
+   * a client resending the cut chunk got 409). Another pod's write is not seen.
+   */
+  private readonly _writing = new Map<string, Promise<void>>();
+
   /** Runs one call of a route; every answer carries `Tus-Resumable`, errors too. */
   async run(
     ctx: HandlerContext,
@@ -265,6 +273,7 @@ class UploadFlow {
    * another call is left to it; a failed one answers its error, so the client tries again.
    */
   private async _head(call: Call): Promise<unknown> {
+    await this._writing.get(call.request.params['uploadId'] ?? '');
     let record = await this._find(call);
     if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
       try {
@@ -306,6 +315,30 @@ class UploadFlow {
    * again without writing it twice.
    */
   private async _patch(call: Call): Promise<unknown> {
+    const id = call.request.params['uploadId'] ?? '';
+    let written = (): void => undefined;
+    const writing = new Promise<void>((resolve) => {
+      written = resolve;
+    });
+    const before = this._writing.get(id);
+    this._writing.set(id, writing);
+    const done = (): void => {
+      written();
+      if (this._writing.get(id) === writing) {
+        this._writing.delete(id);
+      }
+    };
+    try {
+      // A chunk right behind another of the same upload starts once that one is written.
+      await before;
+      return await this._write(call, done);
+    } finally {
+      done();
+    }
+  }
+
+  /** The chunk of `_patch`; `written` once its bytes are in the store (or it was refused). */
+  private async _write(call: Call, written: () => void): Promise<unknown> {
     const { request, route, uploader } = call;
     const type = (request.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase();
     if (type !== CHUNK_MEDIA_TYPE) {
@@ -340,6 +373,7 @@ class UploadFlow {
       digest,
       expiresAtMs,
     });
+    written();
     if (!isAppended) {
       // Another call moved the offset first.
       const now = await this._find(call);
