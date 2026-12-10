@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.8 (2026-12-10)
+
+File: chunked-records needs file-chunked 0.2.12
+
 ## 2.0.7 (2026-12-10)
 
 File: per-stall completion deadline, stalled and corrupt upload errors, fenced multipart ownership
