@@ -82,7 +82,7 @@ expiresAtMs })` writes a chunk into `<start>.open` as its bytes arrive and renam
   `<start>.chunk` at its end. After a kill the next start keeps the bytes written so far: the
   upload's offset moves past them, so `HEAD` answers the byte the client stood at and the client
   sends only the rest (file-t242). An open chunk of an upload that is not `uploading` at its
-  offset is dropped. A source that fails (the client went) keeps the bytes before it and says why
+  offset is dropped (file-t248). A source that fails (the client went) keeps the bytes before it and says why
   (`failure`); bytes past the declared length are not written (`isPastLength`); another offset or
   state writes nothing (`undefined`; file-t243). The uploader still hands the store whole chunks
   (`append`): `@leyyo/server` reads a chunk's body whole before its route runs, so the uploader

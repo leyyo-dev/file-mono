@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-12-11)
+
+file-chunked: test the drain's quiet window; file-chunked-files: test that a start drops an open chunk not at the upload's offset
+
 ## 0.1.2 (2026-12-11)
 
 README promises name their tests (placeholder ids resolved)

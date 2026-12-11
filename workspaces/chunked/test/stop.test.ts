@@ -79,6 +79,46 @@ describe('a graceful stop while a chunk is written', () => {
     assert.equal((await store.find(id))?.offsetBytes, CHUNK);
   });
 
+  test('[file-t247] the drain of the uploads waits for a chunk that starts within 100 ms after it began', async () => {
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'development' })] });
+    const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
+    const store = memoryChunkStore();
+    const append = store.append.bind(store);
+    // A slow store: the bytes land 300 ms after the chunk arrived, long after the drain began.
+    Object.defineProperty(store, 'append', {
+      value: async (...args: Parameters<typeof append>) => {
+        await testTool.settle(300);
+        return append(...args);
+      },
+    });
+    chunkStores.attach('main', store);
+    ChunkedUploader.create().attach();
+    await chunkedUploaders.start();
+    httpServer.mount({ controllers: [ClipController] });
+    const port = (await server.listen()).port;
+    const created = await fetch(`http://127.0.0.1:${String(port)}/clips`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': String(3 * CHUNK) },
+    });
+    const location = created.headers.get('location') ?? '';
+    const id = location.split('/').at(-1) ?? '';
+    // The drain begins with nothing written; a chunk comes 30 ms later.
+    const stopping = new ChunkedUploadHost().stop();
+    await testTool.settle(30);
+    const sent = fetch(new URL(location, `http://127.0.0.1:${String(port)}`), {
+      method: 'PATCH',
+      headers: {
+        ...tus,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '0',
+      },
+      body: Buffer.alloc(CHUNK, 7),
+    });
+    await stopping;
+    assert.equal((await store.find(id))?.offsetBytes, CHUNK);
+    assert.equal((await sent).status, 204);
+  });
+
   test('[file-t240] the drain of the uploads ends at once when no chunk is written', async () => {
     const started = performance.now();
     await new ChunkedUploadHost().stop();

@@ -185,6 +185,31 @@ describe('the chunk store on the file system', () => {
     never.resolve(undefined);
   });
 
+  test('[file-t248] the next start drops an open chunk of an upload that is not uploading at its offset', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    // An upload at 0 with an open chunk at 50: not its offset.
+    const elsewhere = recordOf(100);
+    await store.create(elsewhere);
+    await writeFile(join(root, elsewhere.id, '50.open'), new Uint8Array(20).fill(3));
+    // A finished upload with an open chunk at its offset: no longer uploading.
+    const finished = recordOf(100);
+    await store.create(finished);
+    await store.finish(finished.id, Date.now() + 60_000);
+    await writeFile(join(root, finished.id, '0.open'), new Uint8Array(20).fill(4));
+    const restarted = await opened(root);
+    assert.equal((await restarted.find(elsewhere.id))?.offsetBytes, 0);
+    assert.equal((await restarted.find(finished.id))?.offsetBytes, 0);
+    assert.deepEqual(
+      (await readdir(join(root, elsewhere.id))).filter((i) => i.endsWith('.open')),
+      [],
+    );
+    assert.deepEqual(
+      (await readdir(join(root, finished.id))).filter((i) => i.endsWith('.open')),
+      [],
+    );
+  });
+
   test('[file-t243] a streamed chunk keeps the bytes before a cut, stops at the declared length and refuses another offset', async () => {
     const store = await opened(await folder());
     const record = recordOf(12);
