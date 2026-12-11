@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked-files",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The store of chunked uploads on the file system: uploads and their chunks in a folder, durable across restarts and kills, for a service without a database (pods share it only on a shared volume)",
   "keywords": [
     "leyyo",
@@ -59,7 +59,7 @@
   },
   "peerDependencies": {
     "@leyyo/core": "^2.0.144",
-    "@leyyo/file-chunked": "^0.2.14"
+    "@leyyo/file-chunked": "^0.2.15"
   },
   "devDependencies": {
     "@leyyo/bucket": "^2.0.37",

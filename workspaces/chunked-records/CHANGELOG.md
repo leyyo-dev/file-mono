@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.11 (2026-12-11)
+
+file-mono: raise the floors the publish asked for
+
 ## 2.0.10 (2026-12-11)
 
 file: chunked records and the chunked-files workspace
