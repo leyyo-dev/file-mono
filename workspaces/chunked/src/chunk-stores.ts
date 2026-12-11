@@ -129,7 +129,7 @@ class ChunkStoresImpl implements ChunkStores {
           name,
           environment,
           hint: 'A memory store keeps the uploads of one process: the pods do not share them and a restart loses them, so it runs outside development and test only with a stated reason.',
-          fix: `Attach a store (ChunkedRecords.create('${name}').configure({ store: 'main' }).attach()), or state why memory is fine: chunkStores.attachMemory('${name}', { memory: { reason: '...' } }) or FILE_CHUNKED_MEMORY_REASON.`,
+          fix: `For an application that runs one pod, state why memory is fine; one line is enough:\nFILE_CHUNKED_MEMORY_REASON='one pod'\n(or chunkStores.attachMemory('${name}', { memory: { reason: 'one pod' } })). With several pods, attach a shared store: ChunkedRecords.create('${name}').configure({ store: 'main' }).attach().`,
         },
       );
     }

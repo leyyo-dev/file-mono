@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.19 (2026-12-11)
+
+memory refusal: the fix leads with the one-line reason for a single-pod application, the shared store second (common-1872)
+
 ## 0.2.18 (2026-12-11)
 
 file-chunked: test the drain's quiet window; file-chunked-files: test that a start drops an open chunk not at the upload's offset
