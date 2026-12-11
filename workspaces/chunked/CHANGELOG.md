@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17 (2026-12-11)
+
+README promises name their tests (placeholder ids resolved)
+
 ## 0.2.16 (2026-12-11)
 
 file-chunked: README says how an application attaches its own chunk store

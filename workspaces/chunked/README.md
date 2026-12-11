@@ -283,7 +283,7 @@ running requests at most its drain time, then cuts their connections, and a cut 
 bytes that arrived (`@leyyo/server` reads a cut `application/offset+octet-stream` body as those
 bytes, server-t553). The uploads' drain then waits for every chunk being written in the process,
 and for one that starts within 100 ms after the last, until its bytes are in the store
-(`uploadFlow.settle`; file-tNEW1, file-tNEW2), so after the restart `HEAD` answers the byte the
+(`uploadFlow.settle`; file-t239, file-t240), so after the restart `HEAD` answers the byte the
 client stood at, as after any cut. The stores close later, at shutdown. A kill (SIGKILL) loses
 the bytes of the chunk still in memory: the server hands a chunk to its route whole, so only a
 store that writes a chunk as it arrives keeps them (`appendStream` of

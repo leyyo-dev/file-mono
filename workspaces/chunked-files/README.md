@@ -47,7 +47,7 @@ ChunkedUploader.create().target('frames').attach(); // names the chunk store mai
   `<FILE_CHUNKED_FILES_FOLDER>/<name>`, so one environment variable serves every store:
   `configure({})` with `FILE_CHUNKED_FILES_FOLDER=/data/uploads` keeps `main` in
   `/data/uploads/main`. With neither, the uploader that opens the store stops the start
-  (`leyyo.file.chunked.files.no-folder`; file-tNEW6). The folder is made when missing.
+  (`leyyo.file.chunked.files.no-folder`; file-t244). The folder is made when missing.
 
 ## Why a package of its own
 
@@ -73,7 +73,7 @@ A folder per upload, named by its id (base64url, 192 bits; any other id names no
   never read and is replaced by the chunk that comes there.
 - **A queue per upload.** The changes of an upload run one after the other in the process, so two
   calls at once never both win (the offset check of `append`, the completion claim).
-- **Durable across restarts and kills** (file-tNEW3). The next start of the store drops the
+- **Durable across restarts and kills** (file-t241). The next start of the store drops the
   temporary files a crash left. A kill loses nothing the operating system took: the files are
   not synced to the disk (`fsync`), so a power loss of the host may lose the last writes, as
   with tus's `FileStore`.
@@ -81,10 +81,10 @@ A folder per upload, named by its id (base64url, 192 bits; any other id names no
 expiresAtMs })` writes a chunk into `<start>.open` as its bytes arrive and renames it to
   `<start>.chunk` at its end. After a kill the next start keeps the bytes written so far: the
   upload's offset moves past them, so `HEAD` answers the byte the client stood at and the client
-  sends only the rest (file-tNEW4). An open chunk of an upload that is not `uploading` at its
+  sends only the rest (file-t242). An open chunk of an upload that is not `uploading` at its
   offset is dropped. A source that fails (the client went) keeps the bytes before it and says why
   (`failure`); bytes past the declared length are not written (`isPastLength`); another offset or
-  state writes nothing (`undefined`; file-tNEW5). The uploader still hands the store whole chunks
+  state writes nothing (`undefined`; file-t243). The uploader still hands the store whole chunks
   (`append`): `@leyyo/server` reads a chunk's body whole before its route runs, so the uploader
   calls `appendStream` once the server passes the body of a chunk as a stream.
 - `done` uploads keep only their record, with the answer of their completion, until `doneKeepMs`;
