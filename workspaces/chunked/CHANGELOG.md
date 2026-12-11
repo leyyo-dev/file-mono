@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.15 (2026-12-11)
+
+file: chunked records and the chunked-files workspace
+
 ## 0.2.14 (2026-12-10)
 
 file-chunked: HEAD waits for the chunk of its upload being written

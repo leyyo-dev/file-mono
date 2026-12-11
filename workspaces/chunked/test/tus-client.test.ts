@@ -12,7 +12,6 @@ import {
   chunkedUploaders,
   type ChunkedFile,
 } from '@leyyo/file-chunked';
-import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 
 const CHUNK = 65_536;
 
@@ -39,7 +38,7 @@ let endpoint = '';
 beforeAll(async () => {
   config.load({ sources: [testTool.source({})] });
   const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
-  ChunkedUploader.create().store(memoryChunkStore()).attach();
+  ChunkedUploader.create().attach();
   await chunkedUploaders.start();
   httpServer.mount({ controllers: [MediaController] });
   const address = await server.listen();

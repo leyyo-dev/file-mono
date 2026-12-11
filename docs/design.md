@@ -16,8 +16,10 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   the method, as routes of its controller, so every call runs the controller's security, error
   filters and hub reports; it is an interceptor around the handler, which runs only once, with the
   finished file as its input. Not under `/leyyo/`: the routes are the application's.
-- **Setup:** the storages are wired the leyyo way, `ChunkedUploader.create(name?).store(...)
-.target(...).options(...).attach()`, each setup method once; a route names its uploader only
+- **Setup:** the storages are wired the leyyo way, `ChunkedUploader.create(name?).store(storeName?)
+.target(...).options(...).attach()`, each setup method once; the store is attached on its own in
+  `chunkStores` (`ChunkedRecords` of `@leyyo/file-chunked-records`, a memory `main` by default,
+  refused outside development and test without a reason); a route names its uploader only
   when there are several (`uploader`, `main` by default). The pool `chunkedUploaders` holds them.
   `ChunkedUploadHost` starts them at ready; a setup never attached, a missing uploader, a chunk
   over a limit or `as: 'bucket'` without a target stops the start.
@@ -376,7 +378,7 @@ range?)` for downloads through the service (`hasContent`), `replace(id, content,
 
 ### Uploads
 
-- `ChunkedUploader.create().store(...).target('frames').hook('main')`: with a target the bytes go
+- `ChunkedUploader.create().target('frames').hook('main')`: with a target the bytes go
   to the bucket first and `save` is told where (`location`); without one the temp file (or the
   buffer) is streamed into `save`. The upload's id is the `idempotencyKey`, so a repeat of the
   last chunk after a failed handler gets the same file. The handler finds the `FileLookup` in

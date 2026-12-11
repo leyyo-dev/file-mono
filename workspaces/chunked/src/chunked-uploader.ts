@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
 import type { FileHook, FileHookPool } from '@leyyo/file';
+import { chunkStores, CHUNK_STORE_DEFAULT_NAME } from './chunk-stores.ts';
 import { partCutter } from './part-cutter.ts';
 import type { ChunkStore } from './store.ts';
 import {
@@ -86,23 +87,23 @@ const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
  */
 interface UploaderParts {
   readonly name: string;
-  readonly store: ChunkStore;
+  readonly storeName: string;
   readonly target: BucketRef | undefined;
   readonly hook: FileHookRef | undefined;
   readonly settings: ChunkedUploaderSettings;
 }
 
 /**
- * Where the chunked uploads of a name live: their store (sessions and chunks, shared by every pod)
- * and, when it has one, the bucket the finished files go to. Created by the application with
- * `ChunkedUploader.create(name?).store(...).target(...).attach()`; the routes of `@ChunkedUpload`
- * name it (`uploader`, `main` by default).
+ * Where the chunked uploads of a name live: their store (sessions and chunks, shared by every pod),
+ * named in `chunkStores`, and, when it has one, the bucket the finished files go to. Created by the
+ * application with `ChunkedUploader.create(name?).store(storeName?).target(...).attach()`; the
+ * routes of `@ChunkedUpload` name it (`uploader`, `main` by default).
  */
 export class ChunkedUploader {
   /** The name of the uploader in `chunkedUploaders`. */
   readonly name: string;
-  /** Where the sessions and the chunks live. */
-  readonly store: ChunkStore;
+  /** The name of its store in `chunkStores` (`main` by default). */
+  readonly storeName: string;
   /** The settings with their defaults. */
   readonly settings: ChunkedUploaderSettings;
   private readonly _targetRef: BucketRef | undefined;
@@ -115,7 +116,7 @@ export class ChunkedUploader {
   /** @internal */
   protected constructor(parts: UploaderParts) {
     this.name = parts.name;
-    this.store = parts.store;
+    this.storeName = parts.storeName;
     this.settings = parts.settings;
     this._targetRef = parts.target;
     this._hookRef = parts.hook;
@@ -124,6 +125,15 @@ export class ChunkedUploader {
   /** The setup of an uploader, `main` when no name is given. */
   static create(name: string = CHUNKED_UPLOADER_DEFAULT_NAME): ChunkedUploaderSetup {
     return new ChunkedUploaderSetup(name, (parts) => new ChunkedUploader(parts));
+  }
+
+  /**
+   * Where the sessions and the chunks live: the store of `storeName` in `chunkStores`, a memory
+   * `main` made when none is attached (checked when the uploader opens).
+   * @throws {DeveloperError} `leyyo.file.chunked.store-unknown` for a name never attached.
+   */
+  get store(): ChunkStore {
+    return chunkStores.get(this.storeName);
   }
 
   /** Whether the uploader has a target bucket (`.target(...)`). */
@@ -144,7 +154,7 @@ export class ChunkedUploader {
         {
           uploader: this.name,
           hint: 'A route that hands over a key (as: bucket) needs a bucket the finished files go to.',
-          fix: `ChunkedUploader.create('${this.name}').store(...).target('files').attach(), or as: 'buffer' / 'path' on the route.`,
+          fix: `ChunkedUploader.create('${this.name}').target('files').attach(), or as: 'buffer' / 'path' on the route.`,
         },
       );
     }
@@ -181,7 +191,7 @@ export class ChunkedUploader {
         {
           uploader: this.name,
           hint: 'Without a file hook the upload hands over a key, bytes or a temp file, and no FileLookup exists.',
-          fix: `ChunkedUploader.create('${this.name}').store(...).hook('main').attach(), with a hook the SDK of the file service attached.`,
+          fix: `ChunkedUploader.create('${this.name}').hook('main').attach(), with a hook the SDK of the file service attached.`,
         },
       );
     }
@@ -221,9 +231,10 @@ export class ChunkedUploader {
   }
 
   /**
-   * Resolves the target bucket, opens the store, removes what expired and starts the timer of the
-   * sweep. A second call does nothing.
-   * @throws {DeveloperError} `leyyo.file.chunked.bucket-not-found`,
+   * Resolves the target bucket, checks a memory store against the environment, opens the store,
+   * removes what expired and starts the timer of the sweep. A second call does nothing.
+   * @throws {DeveloperError} `leyyo.file.chunked.store-unknown`,
+   * `leyyo.file.chunked.memory-refused`, `leyyo.file.chunked.bucket-not-found`,
    * `leyyo.file.chunked.bucket-wrong-kind`, `leyyo.file.chunked.bucket-missing`,
    * `leyyo.file.chunked.store-completion-unsupported` (a store without a call of the fenced
    * completion), and the errors of the store's `open`.
@@ -239,6 +250,7 @@ export class ChunkedUploader {
       this._hook = await this._resolveHook(this._hookRef);
     }
     const store: Partial<ChunkStore> = this.store;
+    chunkStores.checkMemory(this.storeName);
     // The calls of a fenced completion; their answers are checked where they are called
     // (`renewClaim` and `markAssembled` must answer a boolean, never nothing).
     const missing = FENCED_CALLS.filter((call) => typeof store[call] !== 'function');
@@ -421,13 +433,13 @@ export class ChunkedUploader {
 }
 
 /**
- * The setup of a chunked uploader: `.store(...)` (required), `.target(...)`, `.hook(...)` and `.options(...)`,
- * each once, then `.attach()`.
+ * The setup of a chunked uploader: `.store(name)` (`main` by default), `.target(...)`, `.hook(...)`
+ * and `.options(...)`, each once, then `.attach()`.
  */
 export class ChunkedUploaderSetup {
   private readonly _name: string;
   private readonly _build: (parts: UploaderParts) => ChunkedUploader;
-  private _store: ChunkStore | undefined;
+  private _store: string | undefined;
   private _target: BucketRef | undefined;
   private _hook: FileHookRef | undefined;
   private _options: ChunkedUploaderOptions | undefined;
@@ -459,12 +471,13 @@ export class ChunkedUploaderSetup {
   }
 
   /**
-   * Where the sessions and the chunks live: `recordsChunkStore({ store: 'main' })` of
-   * `@leyyo/file-chunked-records`, or `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests.
+   * The name of the store in `chunkStores` the sessions and the chunks live in; `main` when left
+   * out. The store is attached on its own: `ChunkedRecords` of `@leyyo/file-chunked-records`, or
+   * `chunkStores.attachMemory(name)`.
    */
-  store(store: ChunkStore): this {
+  store(name: string): this {
     this._once('store', this._store);
-    this._store = store;
+    this._store = name;
     return this;
   }
 
@@ -499,8 +512,8 @@ export class ChunkedUploaderSetup {
 
   /**
    * Builds the uploader and adds it to `chunkedUploaders`.
-   * @throws {DeveloperError} `leyyo.file.chunked.attached`, `leyyo.file.chunked.no-store`,
-   * `leyyo.file.chunked.name-taken`, `leyyo.file.chunked.invalid-option`.
+   * @throws {DeveloperError} `leyyo.file.chunked.attached`, `leyyo.file.chunked.name-taken`,
+   * `leyyo.file.chunked.invalid-option`.
    */
   attach(): ChunkedUploader {
     if (this._isAttached) {
@@ -508,17 +521,6 @@ export class ChunkedUploaderSetup {
         'leyyo.file.chunked.attached',
         `The chunked uploader "${this._name}" is attached already`,
         { name: this._name, fix: 'Call .attach() once per setup.' },
-      );
-    }
-    if (this._store === undefined) {
-      throw new DeveloperError(
-        'leyyo.file.chunked.no-store',
-        `The chunked uploader "${this._name}" has no store`,
-        {
-          name: this._name,
-          hint: 'The sessions and the chunks live in a database every pod shares; the next chunk may reach another pod.',
-          fix: `ChunkedUploader.create('${this._name}').store(recordsChunkStore({ store: 'main' })).attach()`,
-        },
       );
     }
     const settings = { ...DEFAULTS, ...definedOf(this._options ?? {}) };
@@ -533,7 +535,7 @@ export class ChunkedUploaderSetup {
     checkCount(this._name, 'sweepIntervalMs', settings.sweepIntervalMs, 0);
     const uploader = this._build({
       name: this._name,
-      store: this._store,
+      storeName: this._store ?? CHUNK_STORE_DEFAULT_NAME,
       target: this._target,
       hook: this._hook,
       settings,
@@ -605,7 +607,7 @@ export interface ChunkedUploaderPool {
   stop(): Promise<void>;
   /**
    * Only for tests: forgets every uploader, setup and route check (of `@ChunkedUpload`), after
-   * stopping their sweeps.
+   * stopping their sweeps, and the chunk stores (`chunkStores`).
    */
   $testReset(): void;
   /**
@@ -658,7 +660,7 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
         {
           name,
           hint: 'A route of @ChunkedUpload names its uploader (main by default); the application attaches it.',
-          fix: `ChunkedUploader.create('${name}').store(recordsChunkStore({ store: 'main' })).attach()`,
+          fix: `ChunkedUploader.create('${name}').attach(), with its store attached: ChunkedRecords.create().configure({ store: 'main' }).attach() of @leyyo/file-chunked-records.`,
         },
       );
     }
@@ -707,6 +709,7 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
     this._uploaders.clear();
     this._setups.length = 0;
     this._checks.length = 0;
+    chunkStores.$testReset();
   }
 
   private _add(uploader: ChunkedUploader): void {

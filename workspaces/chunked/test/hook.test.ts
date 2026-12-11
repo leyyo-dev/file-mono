@@ -16,6 +16,7 @@ import { FileHookMemory } from '@leyyo/file/testing';
 import { Controller, HTTP_RESPONSE, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import {
+  chunkStores,
   ChunkedUpload,
   ChunkedUploader,
   chunkedUploaders,
@@ -184,7 +185,7 @@ describe('chunked uploads through a file hook', () => {
         }
         return save(selected(), input);
       });
-      ChunkedUploader.create().store(memoryChunkStore()).target('frames').hook(hook).attach();
+      ChunkedUploader.create().target('frames').hook(hook).attach();
     });
     const res = await upload(base, '/plain');
     assert.equal(res.status, 200);
@@ -210,7 +211,8 @@ describe('chunked uploads through a file hook', () => {
         await loseClaim(input.idempotencyKey ?? '');
         return lookup;
       });
-      ChunkedUploader.create().store(store).target('frames').hook(hook).attach();
+      chunkStores.attach('main', store);
+      ChunkedUploader.create().target('frames').hook(hook).attach();
     });
 
     loseClaim = (id) => store.remove(id);
@@ -236,7 +238,7 @@ describe('chunked uploads through a file hook', () => {
       const bucket = BucketMemory.create('frames').configure({}).attach();
       await bucket.connect();
       hook = FileHookMemory.create().attach();
-      ChunkedUploader.create().store(memoryChunkStore()).target('frames').hook('main').attach();
+      ChunkedUploader.create().target('frames').hook('main').attach();
     });
     const res = await upload(base, '/plain');
     assert.equal(res.status, 200);
@@ -260,7 +262,7 @@ describe('chunked uploads through a file hook', () => {
   test('[file-t126] a client that lost the answer gets the same lookup again by repeating the last chunk; the file is saved once', async () => {
     const hook = FileHookMemory.create().attach();
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
+      ChunkedUploader.create().hook(hook).attach();
       return Promise.resolve();
     });
     const { res, url } = await uploadAt(base, '/plain');
@@ -276,7 +278,7 @@ describe('chunked uploads through a file hook', () => {
   test('[file-t216] a HEAD of an upload whose last chunk failed completes it, so a full offset means the file exists', async () => {
     const hook = FileHookMemory.create().attach();
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
+      ChunkedUploader.create().hook(hook).attach();
       return Promise.resolve();
     });
     const save = hook.save.bind(hook);
@@ -303,11 +305,7 @@ describe('chunked uploads through a file hook', () => {
   test('[file-t227] a handler that runs longer than the completion lease keeps the claim, so a removal meanwhile is refused (423)', async () => {
     const hook = FileHookMemory.create().attach();
     const base = await start(() => {
-      ChunkedUploader.create()
-        .store(memoryChunkStore())
-        .hook(hook)
-        .options({ completionLeaseMs: 150 })
-        .attach();
+      ChunkedUploader.create().hook(hook).options({ completionLeaseMs: 150 }).attach();
       return Promise.resolve();
     });
     let open!: () => void;
@@ -341,7 +339,7 @@ describe('chunked uploads through a file hook', () => {
   test('[file-t63] without a target the hook saves the temp file; a handler that answers keeps its answer', async () => {
     const hook = FileHookMemory.create().attach();
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).hook(hook).attach();
+      ChunkedUploader.create().hook(hook).attach();
       return Promise.resolve();
     });
     const res = await upload(base, '/own');
@@ -354,14 +352,15 @@ describe('chunked uploads through a file hook', () => {
 
   test('[file-t64] without a hook nothing changes: no lookup; a hook that is not attached stops the start', async () => {
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).attach();
+      ChunkedUploader.create().attach();
       return Promise.resolve();
     });
     assert.equal((await upload(base, '/plain')).status, 204);
     assert.equal(seen.file?.lookup, undefined);
     await chunkedUploaders.stop();
     chunkedUploaders.$testReset();
-    ChunkedUploader.create('other').store(memoryChunkStore()).hook('missing').attach();
+    chunkStores.attachMemory('other');
+    ChunkedUploader.create('other').store('other').hook('missing').attach();
     assert.equal(
       await testTool.rejectionCodeOf(chunkedUploaders.start()),
       'leyyo.file.chunked.hook-not-found',
@@ -370,7 +369,7 @@ describe('chunked uploads through a file hook', () => {
 
   test('[file-t166] a repeat of the last chunk gets the kept answer without the headers the handler set itself', async () => {
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).attach();
+      ChunkedUploader.create().attach();
       return Promise.resolve();
     });
     const { res, url } = await uploadAt(base, '/cookie');
@@ -386,7 +385,7 @@ describe('chunked uploads through a file hook', () => {
 
   test('[file-t167] a route with an output type answers the creation, HEAD and a chunk with headers only, unchecked; the completion answers the type', async () => {
     const base = await start(() => {
-      ChunkedUploader.create().store(memoryChunkStore()).attach();
+      ChunkedUploader.create().attach();
       return Promise.resolve();
     });
     const created = await fetch(`${base}/typed`, {

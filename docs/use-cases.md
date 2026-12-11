@@ -16,7 +16,8 @@ the limits per caller and the cleanup of abandoned uploads are written by hand.
 **What Leyyo offers.** `@ChunkedUpload({ chunkSizeBytes, maxSizeBytes, rules })` of
 `@leyyo/file-chunked` on a controller method speaks tus 1.0, so the front end uses tus-js-client
 or Uppy. The routes run the controller's security; the sessions and chunks live in the database
-of `ChunkedUploader.create().store(recordsChunkStore({ store: 'main' })).target('videos').attach()`, so any pod
+of `ChunkedRecords.create().configure({ store: 'main' }).attach()` (the chunk store `main` that
+`ChunkedUploader.create().target('videos').attach()` names), so any pod
 takes the next chunk; the declared rules run at the creation and the content rules
 (`fileProber.check`) at the end; the handler gets the finished file once (a key in an
 S3-compatible bucket, the bytes, or a temp file) and its answer goes to the client.
@@ -39,7 +40,7 @@ operations team will not run another database for them.
 share) or a cloud store (`S3Store`, `GCSStore`, `AzureStore`); a store on a SQL database is written
 by hand, with its own tables, placeholders and size limits per database.
 
-**What Leyyo offers.** `recordsChunkStore(...)` of `@leyyo/file-chunked-records` (2026-12-02; the
+**What Leyyo offers.** `ChunkedRecords` of `@leyyo/file-chunked-records` (2026-12-02; the
 SQL store `@leyyo/file-chunked-sql` before it) keeps the uploads on the system records of the
 record store the service already has: PostgreSQL, MySQL, SQL Server or Oracle through their entity
 adapters, in the collections `leyyo_file_uploads`, `leyyo_file_upload_chunks` and
@@ -49,9 +50,8 @@ base64 (about 48 MiB on PostgreSQL, 12 MiB on MySQL); a route with larger chunks
 
 ```ts
 MysqlRecordStore.create().database('main').attach();
-ChunkedUploader.create()
-  .store(recordsChunkStore({ store: 'main', shouldCreateCollections: true }))
-  .attach();
+ChunkedRecords.create().configure({ store: 'main', shouldCreateCollections: true }).attach();
+ChunkedUploader.create().attach();
 ```
 
 **What it brings.**
@@ -75,7 +75,7 @@ share) or a cloud store (`S3Store`, `GCSStore`, `AzureStore`); a store on a docu
 written by hand, with its own answer to two writes at one offset, often a multi-document
 transaction that not every database or deployment offers.
 
-**What Leyyo offers.** `recordsChunkStore(...)` of `@leyyo/file-chunked-records` (the document
+**What Leyyo offers.** `ChunkedRecords` of `@leyyo/file-chunked-records` (the document
 store `@leyyo/file-chunked-document` before it) keeps an upload as a record and each chunk as a
 record of its own, its bytes as base64, on every record store. A chunk is written first, then the
 upload moves its offset at the revision read; each chunk carries the nonce of the one before it,
@@ -85,9 +85,8 @@ The completion is claimed the same way, so of two pods one completes.
 
 ```ts
 MongoRecordStore.create().store('main').attach();
-ChunkedUploader.create()
-  .store(recordsChunkStore({ store: 'main', shouldCreateCollections: true }))
-  .attach();
+ChunkedRecords.create().configure({ store: 'main', shouldCreateCollections: true }).attach();
+ChunkedUploader.create().attach();
 ```
 
 **What it brings.**

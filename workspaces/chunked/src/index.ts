@@ -38,6 +38,13 @@ export {
   UploadOffsetMismatchError,
 } from './errors/index.ts';
 export { ChunkedUploadHost } from './host.ts';
+export {
+  CHUNK_STORE_DEFAULT_NAME,
+  chunkStores,
+  type ChunkStoreAttachOptions,
+  type ChunkStores,
+} from './chunk-stores.ts';
+export { ChunkedMemoryConfig } from './config/chunked-memory.config.ts';
 export type {
   ChunkPart,
   ChunkStore,

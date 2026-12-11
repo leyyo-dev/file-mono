@@ -51,16 +51,14 @@ import { BucketS3 } from '@leyyo/bucket-s3';
 import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { IsFileName, MediaTypeIn } from '@leyyo/file-upload';
 import { ChunkedUpload, ChunkedUploader, type ChunkedFile } from '@leyyo/file-chunked';
-import { recordsChunkStore } from '@leyyo/file-chunked-records';
+import { ChunkedRecords } from '@leyyo/file-chunked-records';
 
 // The application: where the sessions and chunks live (a record store, any database of
 // @leyyo/entity), where the files go.
 PostgresRecordStore.create().database('main').attach();
 BucketS3.named('frames').configure(BUCKET_S3_FRAMES_CONFIG).attach();
-ChunkedUploader.create()
-  .store(recordsChunkStore({ store: 'main' }))
-  .target('frames')
-  .attach();
+ChunkedRecords.create().configure({ store: 'main' }).attach(); // the chunk store main
+ChunkedUploader.create().target('frames').attach();
 
 class FrameStart {
   @Field('string')
@@ -207,10 +205,12 @@ What happens when, with native parts:
 
 ## Writing a store
 
-The store of a database is `recordsChunkStore` of `@leyyo/file-chunked-records`, on the system
-records of any record store; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
+The store of a database is `ChunkedRecords` of `@leyyo/file-chunked-records`, on the system
+records of any record store; the store of a service without a database is `ChunkedFiles` of
+`@leyyo/file-chunked-files`, a folder per upload; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
 replaced by it on 2026-12-02 (its README says what happens to their tables). A store of its own
-implements `ChunkStore` and runs the shared suites (see "Testing").
+implements `ChunkStore`, is added with `chunkStores.attach(name, store)` by a setup of its own
+package, and runs the shared suites (see "Testing").
 
 The calls of the fenced completion are required: `open` of the uploader refuses a store without
 `settleCompletion`, `renewClaim`, `markAssembled` or `removeInactive`
@@ -248,10 +248,12 @@ run it next to `chunkedUploadSuite` (see "Testing").
 
 `ChunkedUploader.create(name?)` (`main` by default) takes, each once, then `.attach()`:
 
-- `.store(store)`: where the sessions and the chunks live, shared by every pod (the next chunk may
-  reach another one): `recordsChunkStore(...)` of `@leyyo/file-chunked-records`, on any entity
-  store; `memoryChunkStore()` of `@leyyo/file-chunked/testing` in tests only. Never a cache: the
-  chunks must survive.
+- `.store(name)`: the name of the store in `chunkStores` where the sessions and the chunks live,
+  `main` when left out. The store is attached on its own and shared by every pod (the next chunk
+  may reach another one): `ChunkedRecords.create(name).configure({ store }).attach()` of
+  `@leyyo/file-chunked-records`, on any record store, or, for a service without a database,
+  `ChunkedFiles.create(name).configure({ folder }).attach()` of `@leyyo/file-chunked-files`
+  (pods share it only on a shared volume). Never a cache: the chunks must survive.
 - `.target(bucket)`: the bucket the finished files go to, by name, token or object; optional.
 - `.hook(hook)`: the file hook of `@leyyo/file` (an optional peer) the finished files are saved
   through, by name in `fileHooks`, token or object; optional (see "Through a file hook").
@@ -265,6 +267,18 @@ are swept at the start and every `sweepIntervalMs`, on a loop of `backgroundWork
 a running sweep is deferred work, so the stop of the application waits for it before the store
 closes. Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
 the records store does), so every pod judges expiries and completion claims by one clock.
+
+A graceful stop keeps the chunks that were arriving (file-233). The drain of `ChunkedUploadHost`
+runs after the HTTP server's (`@OnDrain({ after: [HttpServerHost] })`): the server waits for the
+running requests at most its drain time, then cuts their connections, and a cut chunk keeps the
+bytes that arrived (`@leyyo/server` reads a cut `application/offset+octet-stream` body as those
+bytes, server-t553). The uploads' drain then waits for every chunk being written in the process,
+and for one that starts within 100 ms after the last, until its bytes are in the store
+(`uploadFlow.settle`; file-tNEW1, file-tNEW2), so after the restart `HEAD` answers the byte the
+client stood at, as after any cut. The stores close later, at shutdown. A kill (SIGKILL) loses
+the bytes of the chunk still in memory: the server hands a chunk to its route whole, so only a
+store that writes a chunk as it arrives keeps them (`appendStream` of
+`@leyyo/file-chunked-files`, once the server passes the body as a stream; todo file-234).
 
 ## Events of an upload
 
@@ -314,11 +328,8 @@ file sends its id (`FileRef`), and its repository claims it (`@FileRelation` of
 
 ```ts
 AcmeFileHook.create().attach(); // the SDK of the file service
-ChunkedUploader.create()
-  .store(recordsChunkStore({ store: 'main' }))
-  .target('frames')
-  .hook('main')
-  .attach();
+ChunkedRecords.create().configure({ store: 'main' }).attach();
+ChunkedUploader.create().target('frames').hook('main').attach();
 ```
 
 ## What happens when
@@ -388,10 +399,25 @@ A front end on another origin lets the CORS of the server expose `Location`, `Up
 `Upload-Offset` and `Upload-Metadata`. Without `chunkSize` tus-js-client sends the whole file in
 one `PATCH`, which the route refuses (413).
 
+## The chunk stores
+
+`chunkStores` holds the stores by name: `attach(name, store, { memory? })`, `attachMemory(name?)`,
+`get(name?)`, `find(name?)`, `names`. Without an attached `main`, `get()` makes a memory one, so an
+uploader runs in development and tests with no setup. A memory store keeps the uploads of one
+process: a chunk that reaches another pod is a 404 and a restart loses every upload. In
+`development` and `test` it is a developer warning (`leyyo.file.chunked.memory`); elsewhere the
+uploader on it refuses to open (`leyyo.file.chunked.memory-refused`, file-t217) unless a reason is
+given, `chunkStores.attachMemory(name, { memory: { reason } })` or `FILE_CHUNKED_MEMORY_REASON`
+(file-t237). A single pod without a database keeps its uploads across restarts in a folder
+instead: `ChunkedFiles.create().configure({ folder }).attach()` of `@leyyo/file-chunked-files`.
+A name taken is `leyyo.file.chunked.store-name-taken`, a name never attached
+`leyyo.file.chunked.store-unknown`.
+
 ## Testing
 
-`memoryChunkStore()` (`@leyyo/file-chunked/testing`) keeps the uploads of one process, so it refuses to
-open under `DEPLOY_ENV=production` (`leyyo.file.chunked.memory-in-production`, file-t217); the shared
+The memory store (`chunkStores.attachMemory()`, or the memory `main` made by itself) runs the
+tests; `memoryChunkStore()` of `@leyyo/file-chunked/testing` is the store alone, for the suite of
+the store. The shared
 suite `chunkedUploadSuite(label, { server, uploader })` (`@leyyo/file-testing`) runs
 the protocol over real HTTP against any store and target; on a target with multipart uploads (the
 memory bucket of `@leyyo/bucket/testing`) it runs the native parts too. `chunkStoreSuite(label, {

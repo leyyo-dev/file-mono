@@ -11,6 +11,7 @@ import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import { testKit, type TestApp } from '@leyyo/test';
 import {
+  chunkStores,
   ChunkedUpload,
   ChunkedUploader,
   chunkedUploaders,
@@ -88,7 +89,8 @@ const attach = async (
       }),
     });
   }
-  const setup = ChunkedUploader.create().store(store).target('frames');
+  chunkStores.attach('main', store);
+  const setup = ChunkedUploader.create().target('frames');
   (stallMs === undefined ? setup : setup.options({ completionLeaseMs: stallMs })).attach();
 };
 
@@ -304,7 +306,8 @@ describe('a failed completion', () => {
             return settle(id, claim, outcome);
           },
         });
-        ChunkedUploader.create().store(store).target('frames').attach();
+        chunkStores.attach('main', store);
+        ChunkedUploader.create().target('frames').attach();
       },
     });
     const bytes = new Uint8Array(FILE.subarray(0, CHUNK));

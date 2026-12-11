@@ -1,0 +1,523 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import {
+  mkdir,
+  open as openFile,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  truncate,
+  writeFile,
+} from 'node:fs/promises';
+import { join } from 'node:path';
+import { config, DeveloperError } from '@leyyo/core';
+import {
+  canRemoveUpload,
+  type ChunkCompletion,
+  type ChunkedUploadAnswer,
+  type ChunkedUploadRecord,
+  type ChunkPart,
+  type ChunkWrite,
+} from '@leyyo/file-chunked';
+import { ChunkedFilesConfig } from './config/chunked-files.config.ts';
+import type {
+  ChunkStreamWrite,
+  ChunkStreamWritten,
+  FilesChunkStore,
+  FilesChunkStoreOptions,
+} from './types.ts';
+
+/** An upload as its `upload.json` keeps it: the record and the parts written to the bucket. */
+interface Entry {
+  readonly record: ChunkedUploadRecord;
+  readonly parts: readonly ChunkPart[];
+}
+
+/** A chunk file of an upload: `<start>.chunk`, or `<start>.open` while it arrives. */
+interface ChunkFile {
+  readonly path: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The ids the uploader makes (base64url); anything else names no folder. */
+const ID = /^[\w-]+$/;
+const RECORD = 'upload.json';
+const CHUNK = /^(\d+)\.chunk$/;
+const OPEN = /^(\d+)\.open$/;
+
+/** The largest chunk: one file, so only the body the server reads into memory limits it. */
+const MAX_CHUNK_BYTES = 1_073_741_824;
+
+/** How much of a chunk file `chunks` reads at a time. */
+const READ_BYTES = 1_048_576;
+
+/**
+ * The uploads in a folder, a folder per upload: its record (`upload.json`) and its chunks
+ * (`<start>.chunk`) until a part or the completion takes them. Durable across restarts and kills:
+ * a record and a whole chunk are written under a temporary name and renamed, so a crash leaves the
+ * old file or the new one; an open chunk (`appendStream`) is kept up to its last written byte.
+ * The changes of an upload run one after the other in this process (a queue per upload), so pods
+ * share a folder only on a shared volume with the calls of an upload kept on one pod.
+ */
+class FilesChunkStoreImpl implements FilesChunkStore {
+  readonly maxChunkBytes = MAX_CHUNK_BYTES;
+  private _folder: string | undefined;
+  private _opening: Promise<void> | undefined;
+  private readonly _queues = new Map<string, Promise<unknown>>();
+
+  constructor(
+    private readonly _name: string,
+    private readonly _options: FilesChunkStoreOptions,
+  ) {}
+
+  get name(): string {
+    return `files:${this._name}`;
+  }
+
+  get folder(): string | undefined {
+    return this._folder;
+  }
+
+  open(): Promise<void> {
+    // Several uploaders may open one store: the folder is checked and recovered once.
+    this._opening ??= this._open();
+    return this._opening;
+  }
+
+  async create(record: ChunkedUploadRecord): Promise<void> {
+    await mkdir(this._dirOf(record.id), { recursive: true });
+    await this._save({ record, parts: [] });
+  }
+
+  async find(id: string): Promise<ChunkedUploadRecord | undefined> {
+    return (await this._read(id))?.record;
+  }
+
+  async countActive(callerKey: string, nowMs: number): Promise<number> {
+    const records = await this._records();
+    return records.filter(
+      (r) => r.callerKey === callerKey && r.state === 'uploading' && r.expiresAtMs > nowMs,
+    ).length;
+  }
+
+  append(id: string, write: ChunkWrite): Promise<boolean> {
+    return this._alone(id, async () => {
+      const entry = await this._read(id);
+      if (!this._takes(entry, write.startBytes) || entry === undefined) {
+        return false;
+      }
+      // The chunk first: a crash before the record moves leaves a file at the old offset, which
+      // is never read and is replaced by the chunk that comes there.
+      await this._replace(this._chunkPath(id, write.startBytes, 'chunk'), write.bytes);
+      const { startBytes, bytes, digest, expiresAtMs } = write;
+      await this._moved(entry, startBytes, bytes.length, digest, expiresAtMs);
+      return true;
+    });
+  }
+
+  appendStream(id: string, write: ChunkStreamWrite): Promise<ChunkStreamWritten | undefined> {
+    return this._alone(id, async () => {
+      const found = await this._read(id);
+      if (!this._takes(found, write.startBytes) || found === undefined) {
+        return undefined;
+      }
+      // The expiry first, so an upload recovered after a kill does not expire early.
+      const record = { ...found.record, expiresAtMs: write.expiresAtMs };
+      const entry: Entry = { ...found, record };
+      await this._save(entry);
+      const path = this._chunkPath(id, write.startBytes, 'open');
+      const room = entry.record.lengthBytes - write.startBytes;
+      const hash = createHash('sha256');
+      let sizeBytes = 0;
+      let isPastLength = false;
+      let failure: unknown;
+      const handle = await openFile(path, 'w');
+      try {
+        for await (const piece of write.bytes) {
+          const left = room - sizeBytes;
+          const kept = piece.length > left ? piece.subarray(0, left) : piece;
+          await this._writeAll(handle, kept);
+          hash.update(kept);
+          sizeBytes += kept.length;
+          if (kept.length < piece.length) {
+            isPastLength = true;
+            break;
+          }
+        }
+      } catch (e) {
+        failure = e;
+      } finally {
+        await handle.close();
+      }
+      const digest = hash.digest('hex');
+      if (sizeBytes === 0) {
+        await rm(path, { force: true });
+      } else {
+        await rename(path, this._chunkPath(id, write.startBytes, 'chunk'));
+        await this._moved(entry, write.startBytes, sizeBytes, digest);
+      }
+      return { sizeBytes, digest, isPastLength, ...(failure === undefined ? {} : { failure }) };
+    });
+  }
+
+  claim(id: string, nowMs: number, untilMs: number, claim?: string): Promise<boolean> {
+    return this._change(id, (r) =>
+      r.offsetBytes === r.lengthBytes &&
+      (r.state === 'uploading' || (r.state === 'completing' && (r.claimedUntilMs ?? 0) <= nowMs))
+        ? { ...r, state: 'completing', claimedUntilMs: untilMs, completionClaim: claim }
+        : undefined,
+    );
+  }
+
+  renewClaim(id: string, claim: string, untilMs: number): Promise<boolean> {
+    return this._change(id, (r) =>
+      r.state === 'completing' && r.completionClaim === claim
+        ? { ...r, claimedUntilMs: untilMs }
+        : undefined,
+    );
+  }
+
+  settleCompletion(id: string, claim: string, outcome: ChunkCompletion): Promise<boolean> {
+    return this._alone(id, async () => {
+      const entry = await this._read(id);
+      if (entry?.record.state !== 'completing' || entry.record.completionClaim !== claim) {
+        return false;
+      }
+      if (outcome.kind === 'discard') {
+        await rm(this._dirOf(id), { recursive: true, force: true });
+      } else if (outcome.kind === 'release') {
+        await this._save({ ...entry, record: this._released(entry.record) });
+      } else {
+        await this._finish(entry.record, outcome.expiresAtMs, outcome.answer);
+      }
+      return true;
+    });
+  }
+
+  async release(id: string): Promise<void> {
+    await this._change(id, (r) => this._released(r));
+  }
+
+  async finish(id: string, expiresAtMs: number, answer?: ChunkedUploadAnswer): Promise<void> {
+    await this._alone(id, async () => {
+      const entry = await this._read(id);
+      if (entry !== undefined) {
+        await this._finish(entry.record, expiresAtMs, answer);
+      }
+    });
+  }
+
+  /**
+   * The chunks in the order of their starts, from `fromBytes` on, a mebibyte at a time.
+   * @yields {Uint8Array} Bytes of a chunk.
+   */
+  async *chunks(id: string, fromBytes = 0): AsyncIterable<Uint8Array> {
+    const offset = (await this._read(id))?.record.offsetBytes ?? 0;
+    for (const chunk of await this._chunkFiles(id, CHUNK)) {
+      if (chunk.end > fromBytes && chunk.start < offset) {
+        const start = Math.max(0, fromBytes - chunk.start);
+        const end = Math.min(chunk.end, offset) - chunk.start - 1;
+        if (start > end) {
+          continue;
+        }
+        for await (const piece of createReadStream(chunk.path, {
+          start,
+          end,
+          highWaterMark: READ_BYTES,
+        })) {
+          yield piece as Uint8Array;
+        }
+      }
+    }
+  }
+
+  async keepPart(id: string, part: ChunkPart): Promise<void> {
+    await this._alone(id, async () => {
+      const entry = await this._read(id);
+      if (entry === undefined) {
+        return;
+      }
+      const others = entry.parts.filter((p) => p.partNumber !== part.partNumber);
+      await this._save({ ...entry, parts: [...others, { ...part }] });
+      for (const chunk of await this._chunkFiles(id, CHUNK)) {
+        if (chunk.end <= part.endBytes) {
+          await rm(chunk.path, { force: true });
+        }
+      }
+    });
+  }
+
+  async parts(id: string): Promise<readonly ChunkPart[]> {
+    const parts = (await this._read(id))?.parts ?? [];
+    return [...parts].sort((a, b) => a.partNumber - b.partNumber);
+  }
+
+  markAssembled(id: string, claim?: string): Promise<boolean> {
+    return this._change(id, (r) =>
+      r.multipart !== undefined &&
+      (claim === undefined || (r.state === 'completing' && r.completionClaim === claim))
+        ? { ...r, multipart: { ...r.multipart, isAssembled: true } }
+        : undefined,
+    );
+  }
+
+  async remove(id: string): Promise<void> {
+    if (ID.test(id)) {
+      await this._alone(id, () => rm(this._dirOf(id), { recursive: true, force: true }));
+    }
+  }
+
+  removeInactive(
+    id: string,
+    nowMs: number,
+    expiredOnly = false,
+  ): Promise<ChunkedUploadRecord | undefined> {
+    return this._alone(id, async () => {
+      const record = (await this._read(id))?.record;
+      if (record === undefined || !canRemoveUpload(record, nowMs, expiredOnly)) {
+        return undefined;
+      }
+      await rm(this._dirOf(id), { recursive: true, force: true });
+      return record;
+    });
+  }
+
+  async expired(nowMs: number, limit: number): Promise<readonly string[]> {
+    const records = await this._records();
+    return records
+      .filter((r) => canRemoveUpload(r, nowMs, true))
+      .slice(0, limit)
+      .map((r) => r.id);
+  }
+
+  /** Resolves the folder, makes it and recovers what a crash left. */
+  private async _open(): Promise<void> {
+    const folder = this._folderOf();
+    await mkdir(folder, { recursive: true });
+    this._folder = folder;
+    await this._recover();
+  }
+
+  /**
+   * The folder of the store: `folder` of its options, else `<FILE_CHUNKED_FILES_FOLDER>/<name>`.
+   * @throws {DeveloperError} `leyyo.file.chunked.files.no-folder` when neither is given.
+   */
+  private _folderOf(): string {
+    if (this._options.folder !== undefined && this._options.folder.trim() !== '') {
+      return this._options.folder;
+    }
+    const root = config.get(ChunkedFilesConfig).folder;
+    if (root === undefined || root.trim() === '') {
+      throw new DeveloperError(
+        'leyyo.file.chunked.files.no-folder',
+        `The chunk store "${this._name}" names no folder`,
+        {
+          name: this._name,
+          fix: `ChunkedFiles.create('${this._name}').configure({ folder: '/data/uploads' }).attach(), or set FILE_CHUNKED_FILES_FOLDER.`,
+        },
+      );
+    }
+    return join(root, this._name);
+  }
+
+  /**
+   * What a crash or a kill left: temporary files are dropped; the open chunk of an upload at its
+   * offset is kept (its bytes count, `HEAD` answers after them), any other open chunk is dropped.
+   */
+  private async _recover(): Promise<void> {
+    for (const id of await readdir(this._dir())) {
+      if (!ID.test(id)) {
+        continue;
+      }
+      const names = await readdir(this._dirOf(id)).catch((): string[] => []);
+      for (const name of names.filter((n) => n.endsWith('.tmp'))) {
+        await rm(join(this._dirOf(id), name), { force: true });
+      }
+      const entry = await this._read(id);
+      for (const open of await this._chunkFiles(id, OPEN)) {
+        const room = entry === undefined ? 0 : entry.record.lengthBytes - open.start;
+        const sizeBytes = Math.min(open.end - open.start, room);
+        if (entry?.record.state !== 'uploading' || entry.record.offsetBytes !== open.start) {
+          await rm(open.path, { force: true });
+        } else if (sizeBytes > 0) {
+          await truncate(open.path, sizeBytes);
+          await rename(open.path, this._chunkPath(id, open.start, 'chunk'));
+          // The digest of a cut chunk is unknown: a repeat of it is answered as a new chunk.
+          await this._moved(entry, open.start, sizeBytes, undefined);
+        } else {
+          await rm(open.path, { force: true });
+        }
+      }
+    }
+  }
+
+  /** Whether the upload takes a chunk at `startBytes`. */
+  private _takes(entry: Entry | undefined, startBytes: number): boolean {
+    return entry?.record.state === 'uploading' && entry.record.offsetBytes === startBytes;
+  }
+
+  /** Saves the record moved past a chunk kept at `startBytes`. */
+  private async _moved(
+    entry: Entry,
+    startBytes: number,
+    sizeBytes: number,
+    digest: string | undefined,
+    expiresAtMs = entry.record.expiresAtMs,
+  ): Promise<void> {
+    await this._save({
+      ...entry,
+      record: {
+        ...entry.record,
+        offsetBytes: startBytes + sizeBytes,
+        expiresAtMs,
+        lastStartBytes: startBytes,
+        lastDigest: digest,
+      },
+    });
+  }
+
+  /** Writes every byte of `bytes` at the position of the file. */
+  private async _writeAll(
+    handle: Awaited<ReturnType<typeof openFile>>,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    let done = 0;
+    while (done < bytes.length) {
+      const { bytesWritten } = await handle.write(bytes, done, bytes.length - done);
+      done += bytesWritten;
+    }
+  }
+
+  /** Runs the changes of one upload one after the other, so two calls at once never both win. */
+  private _alone<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this._queues.get(id) ?? Promise.resolve()).then(work);
+    const tail: Promise<void> = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => {
+        if (this._queues.get(id) === tail) {
+          this._queues.delete(id);
+        }
+      });
+    this._queues.set(id, tail);
+    return run;
+  }
+
+  /** Replaces the record by what `change` makes of it; `false` when it makes nothing. */
+  private _change(
+    id: string,
+    change: (record: ChunkedUploadRecord) => ChunkedUploadRecord | undefined,
+  ): Promise<boolean> {
+    return this._alone(id, async () => {
+      const entry = await this._read(id);
+      const record = entry === undefined ? undefined : change(entry.record);
+      if (entry === undefined || record === undefined) {
+        return false;
+      }
+      await this._save({ ...entry, record });
+      return true;
+    });
+  }
+
+  private _released(record: ChunkedUploadRecord): ChunkedUploadRecord {
+    return { ...record, state: 'uploading', claimedUntilMs: undefined, completionClaim: undefined };
+  }
+
+  /** Marks an upload `done`: only its record stays, with the answer of its completion. */
+  private async _finish(
+    record: ChunkedUploadRecord,
+    expiresAtMs: number,
+    answer: ChunkedUploadAnswer | undefined,
+  ): Promise<void> {
+    await this._save({
+      record: { ...this._released(record), state: 'done', expiresAtMs, answer },
+      parts: [],
+    });
+    for (const chunk of await this._chunkFiles(record.id, CHUNK)) {
+      await rm(chunk.path, { force: true });
+    }
+  }
+
+  private async _read(id: string): Promise<Entry | undefined> {
+    const text = ID.test(id)
+      ? await readFile(join(this._dirOf(id), RECORD), 'utf8').catch(() => undefined)
+      : undefined;
+    return text === undefined ? undefined : (JSON.parse(text) as Entry);
+  }
+
+  private _save(entry: Entry): Promise<void> {
+    return this._replace(join(this._dirOf(entry.record.id), RECORD), JSON.stringify(entry));
+  }
+
+  /** Writes a file under a name of its own and renames it, so nobody reads half of it. */
+  private async _replace(path: string, content: string | Uint8Array): Promise<void> {
+    const temp = `${path}.${randomUUID()}.tmp`;
+    await writeFile(temp, content);
+    await rename(temp, path);
+  }
+
+  private async _records(): Promise<ChunkedUploadRecord[]> {
+    const ids = await readdir(this._dir());
+    const entries = await Promise.all(ids.map((id) => this._read(id)));
+    return entries.flatMap((e) => (e === undefined ? [] : [e.record]));
+  }
+
+  /** The chunk files of an upload whose names match `pattern`, in the order of their starts. */
+  private async _chunkFiles(id: string, pattern: RegExp): Promise<ChunkFile[]> {
+    const names = await readdir(this._dirOf(id)).catch((): string[] => []);
+    const files: ChunkFile[] = [];
+    for (const name of names) {
+      const start = pattern.exec(name)?.[1];
+      const path = join(this._dirOf(id), name);
+      const info = start === undefined ? undefined : await stat(path).catch(() => undefined);
+      if (start !== undefined && info !== undefined) {
+        files.push({ path, start: Number(start), end: Number(start) + info.size });
+      }
+    }
+    return files.sort((a, b) => a.start - b.start);
+  }
+
+  private _chunkPath(id: string, startBytes: number, kind: 'chunk' | 'open'): string {
+    return join(this._dirOf(id), `${String(startBytes)}.${kind}`);
+  }
+
+  /**
+   * The folder of an upload.
+   * @throws {DeveloperError} `leyyo.file.chunked.files.invalid-id` for an id that is not base64url.
+   */
+  private _dirOf(id: string): string {
+    if (!ID.test(id)) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.files.invalid-id',
+        'An upload id names a folder: base64url only',
+        { id, fix: 'Let the uploader make the ids.' },
+      );
+    }
+    return join(this._dir(), id);
+  }
+
+  /**
+   * The folder of the store.
+   * @throws {DeveloperError} `leyyo.file.chunked.files.not-open` before `open`.
+   */
+  private _dir(): string {
+    if (this._folder === undefined) {
+      throw new DeveloperError(
+        'leyyo.file.chunked.files.not-open',
+        `The chunk store "${this._name}" is not open`,
+        { name: this._name, hint: 'The uploader that names the store opens it.' },
+      );
+    }
+    return this._folder;
+  }
+}
+
+/** A new chunk store on the file system; `ChunkedFiles` builds it. */
+export function filesChunkStore(name: string, options: FilesChunkStoreOptions): FilesChunkStore {
+  return new FilesChunkStoreImpl(name, options);
+}

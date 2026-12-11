@@ -4,7 +4,7 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import { recordStores } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
-import { recordsChunkStore } from '@leyyo/file-chunked-records';
+import { ChunkedRecords } from '@leyyo/file-chunked-records';
 import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
@@ -28,9 +28,10 @@ const uploaderOn =
     count++;
     const entity = MemoryRecordStore.create(`chunked-${String(count)}`).attach();
     await entity.connect();
-    const setup = ChunkedUploader.create(name)
-      .store(recordsChunkStore({ store: entity.name, shouldCreateCollections: true }))
-      .options(options);
+    ChunkedRecords.create(name)
+      .configure({ store: entity.name, shouldCreateCollections: true })
+      .attach();
+    const setup = ChunkedUploader.create(name).store(name).options(options);
     if (name === 'main' && hasBucket) {
       const bucket = BucketMemory.create(`chunked-records-${String(count)}`)
         .configure({})

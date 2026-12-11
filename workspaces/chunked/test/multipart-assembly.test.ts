@@ -5,7 +5,12 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import { DeveloperError, ServiceUnavailableError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { chunkAssembler, type AssemblyTarget } from '../src/assembler.ts';
-import { ChunkedUploader, ChunkedUploadStalledError, chunkedUploaders } from '@leyyo/file-chunked';
+import {
+  chunkStores,
+  ChunkedUploader,
+  ChunkedUploadStalledError,
+  chunkedUploaders,
+} from '@leyyo/file-chunked';
 import { partCutter } from '../src/part-cutter.ts';
 import type { ChunkedUploadRecord } from '../src/store.ts';
 import { StallDeadline } from '../src/stall-deadline.ts';
@@ -89,7 +94,11 @@ test('[file-t199] an expired uncertain multipart upload leaves the object at a s
   const native = await bucket.startMultipart('shared-key');
   const bytes = new Uint8Array([9, 8, 7]);
   const store = memoryChunkStore();
-  const uploader = ChunkedUploader.create('multipart-expiry').store(store).target(bucket).attach();
+  chunkStores.attach('multipart-expiry', store);
+  const uploader = ChunkedUploader.create('multipart-expiry')
+    .store('multipart-expiry')
+    .target(bucket)
+    .attach();
   try {
     await uploader.open();
     await store.create({

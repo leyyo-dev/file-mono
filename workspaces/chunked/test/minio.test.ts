@@ -3,8 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMinio } from '@leyyo/bucket-minio';
-import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
-import { memoryChunkStore } from '@leyyo/file-chunked/testing';
+import { chunkStores, ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
 
@@ -23,7 +22,8 @@ describe.skipIf(env['endpoint'] === undefined)('on ly-minio', () => {
   chunkedUploadSuite('memory store, minio bucket', {
     server: () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach(),
     uploader: async (name: string, options: ChunkedUploaderOptions): Promise<ChunkedUploader> => {
-      const setup = ChunkedUploader.create(name).store(memoryChunkStore()).options(options);
+      chunkStores.attachMemory(name);
+      const setup = ChunkedUploader.create(name).store(name).options(options);
       if (name === 'main') {
         const bucket = BucketMinio.create('chunked-minio')
           .configure({

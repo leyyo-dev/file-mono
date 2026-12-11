@@ -20,7 +20,6 @@ import {
   type ChunkedUploadCreated,
   type ChunkedUploadsExpired,
 } from '@leyyo/file-chunked';
-import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 
 const tus = { 'Tus-Resumable': '1.0.0' };
 const BYTES = Buffer.from('hello, chunked events');
@@ -71,7 +70,6 @@ const start = async (): Promise<{ uploader: ChunkedUploader; base: string }> => 
   config.load({ sources: [testTool.source({})] });
   const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
   const uploader = ChunkedUploader.create()
-    .store(memoryChunkStore())
     .options({ sweepIntervalMs: 0, expiresInMs: 60_000 })
     .attach();
   await chunkedUploaders.start();

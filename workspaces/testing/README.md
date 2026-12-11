@@ -51,19 +51,16 @@ import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 // The protocol over real HTTP: the test file attaches the server and the uploaders it asks for.
 chunkedUploadSuite('records store on memory', {
   server,
-  uploader: async (name, options) =>
-    ChunkedUploader.create(name)
-      .store(
-        recordsChunkStore({
-          store: (await memoryRecordStore()).name,
-          shouldCreateCollections: true,
-        }),
-      )
-      .options(options)
-      .attach(),
+  uploader: async (name, options) => {
+    ChunkedRecords.create(name)
+      .configure({ store: (await memoryRecordStore()).name, shouldCreateCollections: true })
+      .attach();
+    return ChunkedUploader.create(name).store(name).options(options).attach();
+  },
 });
 
 // The calls of the store for native parts, on the store alone.
+// recordsChunkStore is the factory inside @leyyo/file-chunked-records (src/records-chunk-store.ts).
 chunkStoreSuite('records store on memory', {
   store: async () =>
     recordsChunkStore({ store: (await memoryRecordStore()).name, shouldCreateCollections: true }),

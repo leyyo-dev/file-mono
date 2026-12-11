@@ -177,7 +177,7 @@ function checkAtStart(route: ChunkedRoute): void {
         route: route.member,
         uploader: route.uploader,
         hint: 'The sessions and the chunks of a route live in the store of its uploader; the application attaches it.',
-        fix: `ChunkedUploader.create('${route.uploader}').store(recordsChunkStore({ store: 'main' })).attach()`,
+        fix: `ChunkedUploader.create('${route.uploader}').attach(), with its store: ChunkedRecords.create().configure({ store: 'main' }).attach() of @leyyo/file-chunked-records.`,
       },
     );
   }
@@ -216,7 +216,7 @@ function checkAtStart(route: ChunkedRoute): void {
       {
         route: route.member,
         uploader: uploader.name,
-        fix: `ChunkedUploader.create('${uploader.name}').store(...).target('files').attach(), or as: 'path' / 'buffer'.`,
+        fix: `ChunkedUploader.create('${uploader.name}').target('files').attach(), or as: 'path' / 'buffer'.`,
       },
     );
   }

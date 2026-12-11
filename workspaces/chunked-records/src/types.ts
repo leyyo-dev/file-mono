@@ -1,7 +1,7 @@
 import type { RecordCollection } from '@leyyo/record';
 import type { ChunkStore } from '@leyyo/file-chunked';
 
-/** Options of `recordsChunkStore`. */
+/** Options of the store of chunked uploads on records (`ChunkedRecords.configure`). */
 export interface RecordsChunkStoreOptions {
   /** The record store the records live in, by name; `main` when left out. */
   readonly store?: string;

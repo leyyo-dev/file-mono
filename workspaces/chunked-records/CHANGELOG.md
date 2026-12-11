@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.10 (2026-12-11)
+
+file: chunked records and the chunked-files workspace
+
 ## 2.0.9 (2026-12-10)
 
 file: renew the completion claim while saving, HEAD completes an upload stuck at full offset, memory chunk store refused in production, content sniff of @leyyo/file-probe, cut chunks documented

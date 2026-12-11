@@ -1,4 +1,4 @@
-import { deployment, DeveloperError } from '@leyyo/core';
+import { DeveloperError } from '@leyyo/core';
 import { canRemoveUpload } from '../store.ts';
 import type {
   ChunkPart,
@@ -24,8 +24,8 @@ interface Entry {
 }
 
 /**
- * The uploads of one process, in memory: for tests only, since the next chunk of an upload may
- * reach another pod. It keeps at most 10,000 uploads and refuses more.
+ * The uploads of one process, in memory: for development and tests, since the next chunk of an
+ * upload may reach another pod. It keeps at most 10,000 uploads and refuses more.
  */
 class MemoryChunkStore implements ChunkStore {
   readonly name = 'memory';
@@ -33,21 +33,10 @@ class MemoryChunkStore implements ChunkStore {
   private readonly _entries = new Map<string, Entry>();
 
   /**
-   * Opens the store; refused in production: the uploads live in one process only, so a chunk
-   * that reaches another pod is a 404 and a restart loses every upload (file-214).
-   * @throws {DeveloperError} `leyyo.file.chunked.memory-in-production`.
+   * Opens the store; nothing to open. Outside development and test `chunkStores` refuses a memory
+   * store without a reason when an uploader opens on it.
    */
   open(): Promise<void> {
-    if (deployment.environment === 'production') {
-      throw new DeveloperError(
-        'leyyo.file.chunked.memory-in-production',
-        'The memory chunk store of the tests is attached in production',
-        {
-          hint: 'A memory store keeps the uploads of one process: the pods do not share them and a restart loses them.',
-          fix: "Attach a durable store: ChunkedUploader.create().store(recordsChunkStore({ store: 'main' })) of @leyyo/file-chunked-records.",
-        },
-      );
-    }
     return Promise.resolve();
   }
 
@@ -56,7 +45,7 @@ class MemoryChunkStore implements ChunkStore {
       throw new DeveloperError(
         'leyyo.file.chunked.memory-full',
         'The memory chunk store keeps at most 10,000 uploads',
-        { fix: 'Use a store of a database (recordsChunkStore) outside tests.' },
+        { fix: 'Use a store of a database (ChunkedRecords of @leyyo/file-chunked-records).' },
       );
     }
     this._entries.set(record.id, { record: { ...record }, chunks: new Map(), parts: new Map() });
@@ -266,7 +255,10 @@ class MemoryChunkStore implements ChunkStore {
   }
 }
 
-/** A new memory store of chunked uploads, for tests: `.store(memoryChunkStore())`. */
+/**
+ * A new memory store of chunked uploads, for tests of a store itself; an application attaches one
+ * with `chunkStores.attachMemory(name)`, which checks it against the environment.
+ */
 export function memoryChunkStore(): ChunkStore {
   return new MemoryChunkStore();
 }

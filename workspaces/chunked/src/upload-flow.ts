@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   BaseError,
   CALL_REQUEST,
@@ -41,6 +42,12 @@ import { uploadEvents } from './upload-events.ts';
 
 const log = logger.named('leyyo.file.chunked.UploadFlow');
 
+/**
+ * How long `settle` waits for a chunk to start after the last one ended: a chunk cut by the stop
+ * of the server reaches its route within a few milliseconds.
+ */
+const SETTLE_QUIET_MS = 100;
+
 /** One call of a route: what every step needs. */
 interface Call extends AssemblyTarget {
   readonly ctx: HandlerContext;
@@ -75,6 +82,29 @@ class UploadFlow {
    * a client resending the cut chunk got 409). Another pod's write is not seen.
    */
   private readonly _writing = new Map<string, Promise<void>>();
+  /** How many chunk writes started in this process: `settle` sees one that began meanwhile. */
+  private _started = 0;
+
+  /**
+   * Waits until the chunks being written in this process are in their stores and no new one
+   * started for `quietMs`: a graceful stop cuts the connections of the chunks still arriving, and
+   * their routes keep the bytes that arrived (as after any cut) only if the process waits for them
+   * (vs-nestjs, 2026-12-10: a SIGTERM while a chunk arrived lost it, file-233). Ends early when
+   * `signal` aborts (the hook's time is up).
+   */
+  async settle(signal?: AbortSignal, quietMs = SETTLE_QUIET_MS): Promise<void> {
+    while (signal?.aborted !== true) {
+      const started = this._started;
+      await Promise.all(this._writing.values());
+      // A cut chunk reaches its route a moment after its connection closed: wait for it.
+      await delay(quietMs, undefined, signal === undefined ? {} : { signal }).catch(
+        () => undefined,
+      );
+      if (this._writing.size === 0 && this._started === started) {
+        return;
+      }
+    }
+  }
 
   /** Runs one call of a route; every answer carries `Tus-Resumable`, errors too. */
   async run(
@@ -322,6 +352,7 @@ class UploadFlow {
     });
     const before = this._writing.get(id);
     this._writing.set(id, writing);
+    this._started++;
     const done = (): void => {
       written();
       if (this._writing.get(id) === writing) {

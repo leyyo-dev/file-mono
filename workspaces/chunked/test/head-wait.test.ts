@@ -7,6 +7,7 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import {
+  chunkStores,
   ChunkedUpload,
   ChunkedUploader,
   chunkedUploaders,
@@ -51,7 +52,8 @@ describe('the offset while a chunk is written', () => {
         return append(...args);
       },
     });
-    ChunkedUploader.create().store(store).target('clips').attach();
+    chunkStores.attach('main', store);
+    ChunkedUploader.create().target('clips').attach();
     await chunkedUploaders.start();
     httpServer.mount({ controllers: [ClipController] });
     const base = `http://127.0.0.1:${String((await server.listen()).port)}`;

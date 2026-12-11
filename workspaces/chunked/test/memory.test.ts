@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { buckets, type BucketBase } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { BucketFs } from '@leyyo/bucket-fs';
-import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
+import { chunkStores, ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import { NodeHttpProvider } from '@leyyo/server-node';
@@ -29,7 +29,8 @@ const server = () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1'
 const uploaderOn =
   (target?: () => Promise<BucketBase>) =>
   async (name: string, options: ChunkedUploaderOptions): Promise<ChunkedUploader> => {
-    const setup = ChunkedUploader.create(name).store(memoryChunkStore()).options(options);
+    chunkStores.attachMemory(name);
+    const setup = ChunkedUploader.create(name).store(name).options(options);
     if (name === 'main' && target !== undefined) {
       setup.target(await target());
     }

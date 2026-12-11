@@ -37,6 +37,9 @@ Workspaces (each versions on its own):
   the system records of `@leyyo/record`, on any record store: PostgreSQL, MySQL, SQL
   Server, Oracle, MongoDB, Couchbase, Cosmos DB, Firestore, DynamoDB (`x-be-component`). It
   replaced `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` on 2026-12-02.
+- `workspaces/chunked-files`: `@leyyo/file-chunked-files`, the store of chunked uploads on the
+  file system, a folder per upload, durable across restarts and kills, for a service without a
+  database; pods share it only on a shared volume (`x-be-component`).
 - `workspaces/download`: `@leyyo/file-download`, `@FileDownload` (a file of the hook or a bucket
   key, streamed with ranges, entity tags and a safe name; several as one zip), `@FileExport` (CSV)
   and the streaming `zipWriter` (`x-be-component`).

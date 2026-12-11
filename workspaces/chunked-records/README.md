@@ -57,13 +57,19 @@ npm install @leyyo/file-chunked @leyyo/file-chunked-records @leyyo/record
 
 ```ts
 import { ChunkedUploader } from '@leyyo/file-chunked';
-import { recordsChunkStore } from '@leyyo/file-chunked-records';
+import { ChunkedRecords } from '@leyyo/file-chunked-records';
 
-ChunkedUploader.create()
-  .store(recordsChunkStore({ store: 'main' })) // the record store, by name
-  .target('frames')
-  .attach();
+ChunkedRecords.create().configure({ store: 'main' }).attach(); // the record store, by name
+ChunkedUploader.create().target('frames').attach(); // names the chunk store main by default
 ```
+
+- `ChunkedRecords.create(name = 'main')` starts the setup, `configure({ store, clockRefreshMs,
+shouldCreateCollections, maxChunkBytes })` sets it (once: a second call is
+  `leyyo.file.chunked.records.configured`), and `attach()` adds the store to `chunkStores` of
+  `@leyyo/file-chunked` under the name (without `configure` it is
+  `leyyo.file.chunked.records.not-configured`, a name taken is
+  `leyyo.file.chunked.store-name-taken`). An uploader names it with `.store(name)`, `main` by
+  default (file-t238).
 
 The collections come from the schema, not from the code above: see [Schema](#schema).
 
@@ -162,7 +168,7 @@ The three collections and their indexes are the schema step `records.file.{store
 - **In staging and production** `open()` checks that they and their indexes exist and stops the
   start with the developer error `leyyo.record.missing-collection` until the step has run,
   instead of failing at the first upload.
-- `recordsChunkStore({ shouldCreateCollections: true })` runs `store.applySchema()` (`ensure()` of
+- `configure({ shouldCreateCollections: true })` runs `store.applySchema()` (`ensure()` of
   each collection) at every `open`, before the check, in any environment.
 
 Pods that start together may all create them: on PostgreSQL the second `CREATE TABLE IF NOT EXISTS`
@@ -182,7 +188,7 @@ Their tables and collections (`chunked_uploads`, `chunked_upload_parts`,
 carried over: an upload is a short-lived session (24 hours by default), so a service that moves
 lets the uploads still open run out:
 
-1. Deploy with `recordsChunkStore`; new uploads go to the `leyyo_file_*` collections. A client in
+1. Deploy with `ChunkedRecords`; new uploads go to the `leyyo_file_*` collections. A client in
    the middle of an upload gets 404 on its next chunk and starts again (tus-js-client does it with
    `removeFingerprintOnSuccess` and a retry of the creation).
 2. Multipart uploads of native parts begun by the old store stay open in the target bucket; the

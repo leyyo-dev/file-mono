@@ -13,7 +13,8 @@ nothing a CI runs needs it.
   with `"*"`.
 - `@leyyo/file-chunked-records` keeps the chunked uploads on the system record layer of
   leyyo/entity-mono (namespace `file`, tables `leyyo_file_*`); no package here has a SQL or
-  document driver of its own.
+  document driver of its own. `@leyyo/file-chunked-files` keeps them in a folder (`node:fs`
+  only), for a service without a database.
 - `@leyyo/file` in `workspaces/base` is the base of the repository (the leyyo `mon.3.11` rule):
   the file hook. `@leyyo/file-types` holds types only, front-end safe (no runtime code, no
   `packageGuard`, neither Node.js nor DOM types), with FQNs under `leyyo.file` recorded in

@@ -505,8 +505,8 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 }
 
 /**
- * A new store of chunked uploads on the system records of a record store:
- * `ChunkedUploader.create().store(recordsChunkStore({ store: 'main' })).attach()`.
+ * A new store of chunked uploads on the system records of a record store; `ChunkedRecords.attach()`
+ * makes it, tests call it directly.
  * @throws {DeveloperError} `leyyo.file.chunked.records.invalid-chunk-size` for a wrong
  * `maxChunkBytes`; `leyyo.record.invalid-name` for a configured table prefix that makes
  * a name too long (at the first use).

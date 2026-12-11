@@ -12,7 +12,8 @@ import { MysqlRecordStore } from '@leyyo/record-mysql';
 import { OracleRecordStore } from '@leyyo/record-oracle';
 import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
-import { recordsChunkStore, type RecordsChunkStore } from '@leyyo/file-chunked-records';
+import { ChunkedRecords, type RecordsChunkStore } from '@leyyo/file-chunked-records';
+import { recordsChunkStore } from '../src/records-chunk-store.ts';
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import type { SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
@@ -91,9 +92,8 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     chunkedUploadSuite(`records store on ${name}, memory bucket`, {
       server,
       uploader: async (uploader: string, options: ChunkedUploaderOptions) => {
-        const setup = ChunkedUploader.create(uploader)
-          .store(recordsChunkStore({ store: entityName() }))
-          .options(options);
+        ChunkedRecords.create(uploader).configure({ store: entityName() }).attach();
+        const setup = ChunkedUploader.create(uploader).store(uploader).options(options);
         if (uploader === 'main') {
           buckets++;
           const bucket = BucketMemory.create(`chunked-${name}-${String(buckets)}`)

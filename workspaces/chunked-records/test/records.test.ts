@@ -4,13 +4,14 @@ import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { recordStores, type RecordStore } from '@leyyo/record';
 import { MemoryRecordStore } from '@leyyo/record/testing';
-import { ChunkedUploader } from '@leyyo/file-chunked';
+import { chunkStores, ChunkedUploader } from '@leyyo/file-chunked';
 import {
+  ChunkedRecords,
   FILE_RECORDS_NAMESPACE,
-  recordsChunkStore,
   type RecordsChunkStore,
   type RecordsChunkStoreOptions,
 } from '@leyyo/file-chunked-records';
+import { recordsChunkStore } from '../src/records-chunk-store.ts';
 import { chunkStoreSuite } from '@leyyo/file-testing';
 import { recordOf, schemaRaceTest, sharedStoreScenarios, textOf, writeOf } from './scenarios.ts';
 
@@ -116,7 +117,8 @@ describe('the records chunk store', () => {
     // Past its keep time: missing at once, before any purge.
     assert.equal(await store.find(done.id), undefined);
     assert.equal(await textOf(store.chunks(done.id)), '');
-    const uploader = ChunkedUploader.create('records-sweep').store(store).attach();
+    chunkStores.attach('records-sweep', store);
+    const uploader = ChunkedUploader.create('records-sweep').store('records-sweep').attach();
     assert.equal(await uploader.sweep(), 1);
     assert.equal(await store.find(abandoned.id), undefined);
     assert.equal(await store.uploadRecords.collection.count([], { isConsistent: true }), 0);
@@ -168,7 +170,8 @@ describe('the records chunk store', () => {
     let now = 5_000_000;
     const entity = await memoryRecordStore(() => now);
     const store = await opened(entity, { clockRefreshMs: 0 });
-    const uploader = ChunkedUploader.create('records-clock').store(store).attach();
+    chunkStores.attach('records-clock', store);
+    const uploader = ChunkedUploader.create('records-clock').store('records-clock').attach();
     assert.equal(await uploader.now(), 5_000_000);
     const soon = recordOf(now, 4, { expiresAtMs: now + 1000 });
     const later = recordOf(now, 4, { expiresAtMs: now + 60_000 });
@@ -180,5 +183,27 @@ describe('the records chunk store', () => {
     assert.equal(await uploader.sweep(), 1);
     assert.equal(await store.find(soon.id), undefined);
     testMatch.like(await store.find(later.id), { state: 'uploading' });
+  });
+  test('[file-t238] ChunkedRecords attaches the store to chunkStores once, and only after configure', async () => {
+    const entity = await memoryRecordStore();
+    assert.equal(
+      testTool.codeOf(() => ChunkedRecords.create('records-setup').attach()),
+      'leyyo.file.chunked.records.not-configured',
+    );
+    const setup = ChunkedRecords.create('records-setup').configure({ store: entity.name });
+    assert.equal(
+      testTool.codeOf(() => setup.configure({ store: entity.name })),
+      'leyyo.file.chunked.records.configured',
+    );
+    const store = setup.attach();
+    assert.equal(chunkStores.get('records-setup'), store);
+    assert.equal(
+      testTool.codeOf(() =>
+        ChunkedRecords.create('records-setup').configure({ store: entity.name }).attach(),
+      ),
+      'leyyo.file.chunked.store-name-taken',
+    );
+    const uploader = ChunkedUploader.create('records-setup').store('records-setup').attach();
+    assert.equal(uploader.store, store);
   });
 });

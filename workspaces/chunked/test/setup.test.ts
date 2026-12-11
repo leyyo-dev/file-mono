@@ -9,6 +9,7 @@ import {
   ChunkedUpload,
   ChunkedUploader,
   chunkedUploaders,
+  chunkStores,
   type ChunkedFile,
   type ChunkStore,
 } from '@leyyo/file-chunked';
@@ -27,14 +28,11 @@ const keyOf = (error: unknown): string | undefined =>
   error instanceof DeveloperError ? error.code : undefined;
 
 describe('the setup of an uploader', () => {
-  test('[file-t25] needs a store, takes each method once, a kebab-case name, and a name once', () => {
+  test('[file-t25] names its store (main by default), takes each method once, a kebab-case name, and a name once', () => {
+    assert.equal(ChunkedUploader.create('a').attach().storeName, 'main');
+    const twice = ChunkedUploader.create('b').store('b');
     assert.equal(
-      keyOf(testTool.errorOf(() => ChunkedUploader.create('a').attach())),
-      'leyyo.file.chunked.no-store',
-    );
-    const twice = ChunkedUploader.create('b').store(memoryChunkStore());
-    assert.equal(
-      keyOf(testTool.errorOf(() => twice.store(memoryChunkStore()))),
+      keyOf(testTool.errorOf(() => twice.store('b'))),
       'leyyo.file.chunked.setup-repeated',
     );
     assert.equal(
@@ -43,16 +41,14 @@ describe('the setup of an uploader', () => {
     );
     twice.attach();
     assert.equal(keyOf(testTool.errorOf(() => twice.attach())), 'leyyo.file.chunked.attached');
-    const again = ChunkedUploader.create('b').store(memoryChunkStore());
+    const again = ChunkedUploader.create('b');
     assert.equal(keyOf(testTool.errorOf(() => again.attach())), 'leyyo.file.chunked.name-taken');
-    const zero = ChunkedUploader.create('c')
-      .store(memoryChunkStore())
-      .options({ maxActivePerCaller: 0 });
+    const zero = ChunkedUploader.create('c').options({ maxActivePerCaller: 0 });
     assert.equal(keyOf(testTool.errorOf(() => zero.attach())), 'leyyo.file.chunked.invalid-option');
   });
 
   test('[file-t26] the pool finds uploaders by name, main by default, and refuses a setup never attached at the start', async () => {
-    const main = ChunkedUploader.create().store(memoryChunkStore()).attach();
+    const main = ChunkedUploader.create().attach();
     assert.equal(chunkedUploaders.get(), main);
     assert.equal(chunkedUploaders.find('other'), undefined);
     assert.deepEqual(chunkedUploaders.list(), [main]);
@@ -60,7 +56,7 @@ describe('the setup of an uploader', () => {
       keyOf(testTool.errorOf(() => chunkedUploaders.get('other'))),
       'leyyo.file.chunked.not-found',
     );
-    ChunkedUploader.create('left').store(memoryChunkStore());
+    ChunkedUploader.create('left');
     const error = await testTool.rejectionOf(chunkedUploaders.start());
     assert.equal(keyOf(error), 'leyyo.file.chunked.not-attached');
   });
@@ -75,7 +71,7 @@ describe('the start checks of @ChunkedUpload', () => {
       }
     }
     assert.ok(typeof Routes === 'function');
-    ChunkedUploader.create().store(memoryChunkStore()).attach();
+    ChunkedUploader.create().attach();
     const error = await testTool.rejectionOf(chunkedUploaders.start());
     assert.equal(keyOf(error), 'leyyo.file.chunked.uploader-missing');
   });
@@ -89,7 +85,8 @@ describe('the start checks of @ChunkedUpload', () => {
       }
     }
     assert.ok(typeof Routes === 'function');
-    ChunkedUploader.create().store(small).attach();
+    chunkStores.attach('small', small);
+    ChunkedUploader.create().store('small').attach();
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
       'leyyo.file.chunked.chunk-over-store',
@@ -103,7 +100,7 @@ describe('the start checks of @ChunkedUpload', () => {
     }
     assert.ok(typeof Bigger === 'function');
     NodeHttpProvider.create().http({ port: 0, bodyLimitBytes: 1000 }).attach();
-    ChunkedUploader.create().store(memoryChunkStore()).attach();
+    ChunkedUploader.create().attach();
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
       'leyyo.file.chunked.chunk-over-body-limit',
@@ -118,20 +115,20 @@ describe('the start checks of @ChunkedUpload', () => {
       }
     }
     assert.ok(typeof Routes === 'function');
-    ChunkedUploader.create().store(memoryChunkStore()).attach();
+    ChunkedUploader.create().attach();
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
       'leyyo.file.chunked.no-target',
     );
     chunkedUploaders.$testReset();
-    ChunkedUploader.create().store(memoryChunkStore()).target('missing').attach();
+    ChunkedUploader.create().target('missing').attach();
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
       'leyyo.file.chunked.bucket-not-found',
     );
     chunkedUploaders.$testReset();
     const bucket = BucketMemory.create('files').configure({}).attach();
-    const uploader = ChunkedUploader.create().store(memoryChunkStore()).target('files').attach();
+    const uploader = ChunkedUploader.create().target('files').attach();
     await chunkedUploaders.start();
     assert.equal(uploader.target, bucket);
     await chunkedUploaders.stop();
@@ -156,12 +153,44 @@ describe('the start checks of @ChunkedUpload', () => {
 });
 
 describe('the sweep of an uploader', () => {
-  test('[file-t217] the memory store of the tests refuses to open in production', async () => {
+  test('[file-t217] a memory store is refused in production without a reason', async () => {
     config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' })] });
-    ChunkedUploader.create().store(memoryChunkStore()).attach();
+    ChunkedUploader.create().attach();
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
-      'leyyo.file.chunked.memory-in-production',
+      'leyyo.file.chunked.memory-refused',
+    );
+  });
+
+  test('[file-t237] chunkStores: memory main made lazily, a reason lets memory run in production, names are checked', async () => {
+    assert.equal(chunkStores.find(), undefined);
+    const main = chunkStores.get();
+    assert.equal(chunkStores.get('main'), main);
+    assert.deepEqual(chunkStores.names, ['main']);
+    assert.equal(
+      keyOf(testTool.errorOf(() => chunkStores.get('other'))),
+      'leyyo.file.chunked.store-unknown',
+    );
+    assert.equal(
+      keyOf(testTool.errorOf(() => chunkStores.attachMemory())),
+      'leyyo.file.chunked.store-name-taken',
+    );
+    assert.equal(
+      keyOf(testTool.errorOf(() => chunkStores.attachMemory('Not Kebab'))),
+      'leyyo.file.chunked.invalid-name',
+    );
+    chunkStores.$testReset();
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' })] });
+    chunkStores.attachMemory('demo', { memory: { reason: 'one pod of a demo' } });
+    const uploader = ChunkedUploader.create().store('demo').attach();
+    await chunkedUploaders.start();
+    assert.ok(uploader.isOpen);
+    assert.equal(uploader.store, chunkStores.get('demo'));
+    await chunkedUploaders.stop();
+    const unknown = ChunkedUploader.create('lost').store('lost').attach();
+    assert.equal(
+      keyOf(await testTool.rejectionOf(unknown.open())),
+      'leyyo.file.chunked.store-unknown',
     );
   });
 
@@ -170,7 +199,8 @@ describe('the sweep of an uploader', () => {
     const old: ChunkStore = Object.assign(Object.create(store) as ChunkStore, {
       renewClaim: undefined,
     });
-    const uploader = ChunkedUploader.create('old-store').store(old).attach();
+    chunkStores.attach('old-store', old);
+    const uploader = ChunkedUploader.create('old-store').store('old-store').attach();
     const error = await testTool.rejectionOf(uploader.open());
     assert.equal(keyOf(error), 'leyyo.file.chunked.store-completion-unsupported');
     assert.ok(error instanceof DeveloperError);
@@ -194,8 +224,9 @@ describe('the sweep of an uploader', () => {
         return store.expired(nowMs, limit);
       },
     });
+    chunkStores.attach('held', holding);
     const uploader = ChunkedUploader.create('held')
-      .store(holding)
+      .store('held')
       .options({ sweepIntervalMs: 20 })
       .attach();
     await uploader.open();

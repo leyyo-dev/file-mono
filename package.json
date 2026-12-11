@@ -29,6 +29,7 @@
     "workspaces/chunked",
     "workspaces/testing",
     "workspaces/chunked-records",
+    "workspaces/chunked-files",
     "workspaces/download",
     "workspaces/xlsx",
     "workspaces/direct"

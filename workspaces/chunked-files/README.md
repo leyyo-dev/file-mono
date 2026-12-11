@@ -1,0 +1,111 @@
+<!-- prettier-ignore-start -->
+<!-- banner:start -->
+<!-- banner:end -->
+<!-- prettier-ignore-end -->
+
+🟩 leyyo
+🟩 file
+🟩 upload
+🟩 chunked
+🟩 files
+🟩 experimental
+
+🟦 typescript
+
+🟥 x-be-component
+🟥 x-mr-child
+
+Stability: experimental, no stability promise yet.
+
+# @leyyo/file-chunked-files
+
+The store of chunked uploads (`@leyyo/file-chunked`) on the file system, like the `FileStore` of
+tus: the uploads and their chunks in a folder, durable across restarts and kills, for a service
+without a database. `chunkStores.attachMemory()` keeps the uploads of one process and is refused
+outside `development` and `test` (`leyyo.file.chunked.memory-refused`); this store is what such a
+service attaches instead.
+
+```bash
+npm install @leyyo/file-chunked @leyyo/file-chunked-files
+```
+
+```ts
+import { ChunkedUploader } from '@leyyo/file-chunked';
+import { ChunkedFiles } from '@leyyo/file-chunked-files';
+
+ChunkedFiles.create().configure({ folder: '/data/uploads' }).attach(); // the chunk store main
+ChunkedUploader.create().target('frames').attach(); // names the chunk store main by default
+```
+
+- `ChunkedFiles.create(name = 'main')` starts the setup, `configure({ folder? })` sets it (once:
+  a second call is `leyyo.file.chunked.files.configured`), and `attach()` adds the store to
+  `chunkStores` of `@leyyo/file-chunked` under the name (without `configure` it is
+  `leyyo.file.chunked.files.not-configured`, a name taken is
+  `leyyo.file.chunked.store-name-taken`). An uploader names it with `.store(name)`, `main` by
+  default.
+- `folder` is the folder of the store's uploads. Without it the store takes
+  `<FILE_CHUNKED_FILES_FOLDER>/<name>`, so one environment variable serves every store:
+  `configure({})` with `FILE_CHUNKED_FILES_FOLDER=/data/uploads` keeps `main` in
+  `/data/uploads/main`. With neither, the uploader that opens the store stops the start
+  (`leyyo.file.chunked.files.no-folder`; file-tNEW6). The folder is made when missing.
+
+## Why a package of its own
+
+The convention of the stores (common-mono `docs/stores.md`) is a setup per backend package, as
+`ChunkedRecords` is; a service on a function platform has no disk and never installs this one,
+and the env key and the recovery at the start belong to this backend only. It needs nothing but
+`node:fs`.
+
+## What it keeps
+
+A folder per upload, named by its id (base64url, 192 bits; any other id names no folder):
+
+| File            | What it holds                                                                   |
+| --------------- | ------------------------------------------------------------------------------- |
+| `upload.json`   | the record (`ChunkedUploadRecord`) and the parts kept in the target bucket      |
+| `<start>.chunk` | a chunk that waits for a part or the completion, named by the byte it starts at |
+| `<start>.open`  | a chunk while it arrives (`appendStream`)                                       |
+| `*.<uuid>.tmp`  | a file being written; renamed when whole                                        |
+
+- **Write, then rename.** A record and a whole chunk are written under a temporary name of their
+  own and renamed, so a crash leaves the old file or the new one, never half of one. The chunk is
+  written before the record moves: a crash between them leaves a chunk past the offset, which is
+  never read and is replaced by the chunk that comes there.
+- **A queue per upload.** The changes of an upload run one after the other in the process, so two
+  calls at once never both win (the offset check of `append`, the completion claim).
+- **Durable across restarts and kills** (file-tNEW3). The next start of the store drops the
+  temporary files a crash left. A kill loses nothing the operating system took: the files are
+  not synced to the disk (`fsync`), so a power loss of the host may lose the last writes, as
+  with tus's `FileStore`.
+- **An open chunk keeps its bytes** (file-234). `appendStream(id, { startBytes, bytes,
+expiresAtMs })` writes a chunk into `<start>.open` as its bytes arrive and renames it to
+  `<start>.chunk` at its end. After a kill the next start keeps the bytes written so far: the
+  upload's offset moves past them, so `HEAD` answers the byte the client stood at and the client
+  sends only the rest (file-tNEW4). An open chunk of an upload that is not `uploading` at its
+  offset is dropped. A source that fails (the client went) keeps the bytes before it and says why
+  (`failure`); bytes past the declared length are not written (`isPastLength`); another offset or
+  state writes nothing (`undefined`; file-tNEW5). The uploader still hands the store whole chunks
+  (`append`): `@leyyo/server` reads a chunk's body whole before its route runs, so the uploader
+  calls `appendStream` once the server passes the body of a chunk as a stream.
+- `done` uploads keep only their record, with the answer of their completion, until `doneKeepMs`;
+  the sweep of the uploader removes them with the expired ones.
+- A chunk is one file, so the store's `maxChunkBytes` is 1 GiB; the body the server reads into
+  memory (`chunkSizeBytes` of the route) is the real limit.
+
+## Pods
+
+Pods share the store only on a shared volume (NFS, Amazon EFS, Azure Files, a `ReadWriteMany`
+volume of Kubernetes), and even then the queue of an upload holds in one process only: two pods
+that write one upload at once are not kept apart. So on a shared volume the load balancer keeps
+the calls of an upload on one pod (sticky by the upload's address), as tus's `FileStore` needs a
+locker of its own for several instances. A store every pod shares without either is
+`ChunkedRecords` of `@leyyo/file-chunked-records`, on a database.
+
+`countActive` and the sweep read every `upload.json` of the folder: fine for the uploads of one
+service, not for a folder of hundreds of thousands of uploads.
+
+## Testing
+
+The store runs the shared suites of `@leyyo/file-testing`: `chunkStoreSuite` (the calls of a
+store) and `chunkedUploadSuite` over HTTP, without a bucket and with a memory bucket, each store on
+a new temporary folder (`test/files.test.ts`).

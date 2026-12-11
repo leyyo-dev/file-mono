@@ -32,7 +32,8 @@ export interface ChunkedSuiteSetup {
    * Attaches an uploader with a new store of the case and the given options. The suite asks for
    * `main`, which takes the target bucket of the case when it has one (without it the default
    * route hands over a temp file), and `limited`, without a target:
-   * `ChunkedUploader.create(name).store(memoryChunkStore()).options(options).attach()`.
+   * `chunkStores.attachMemory(name)`, then
+   * `ChunkedUploader.create(name).store(name).options(options).attach()`.
    */
   readonly uploader: (name: string, options: ChunkedUploaderOptions) => Promise<ChunkedUploader>;
 }
@@ -78,7 +79,7 @@ interface Completed {
  * The shared tests of a store of chunked uploads, over real HTTP (`@leyyo/server-node`) with the
  * tus protocol: creation, chunks, resuming, wrong offsets, repeats, the limits, the rules, the
  * owner, termination, expiry and the completion handed to the handler. Run it once per store and
- * target: `chunkedUploadSuite('postgres', { server, uploader })`, the uploader on `recordsChunkStore(...)`.
+ * target: `chunkedUploadSuite('postgres', { server, uploader })`, the uploader on a store of `ChunkedRecords`.
  */
 export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): void {
   describe(`chunked uploads (${label})`, () => {
