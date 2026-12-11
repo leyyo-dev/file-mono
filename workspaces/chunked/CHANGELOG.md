@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.16 (2026-12-11)
+
+file-chunked: README says how an application attaches its own chunk store
+
 ## 0.2.15 (2026-12-11)
 
 file: chunked records and the chunked-files workspace

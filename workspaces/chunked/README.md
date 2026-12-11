@@ -209,8 +209,16 @@ The store of a database is `ChunkedRecords` of `@leyyo/file-chunked-records`, on
 records of any record store; the store of a service without a database is `ChunkedFiles` of
 `@leyyo/file-chunked-files`, a folder per upload; `@leyyo/file-chunked-sql` and `@leyyo/file-chunked-document` were
 replaced by it on 2026-12-02 (its README says what happens to their tables). A store of its own
-implements `ChunkStore`, is added with `chunkStores.attach(name, store)` by a setup of its own
-package, and runs the shared suites (see "Testing").
+implements `ChunkStore`, is added with `chunkStores.attach(name, store)` (by a setup of its own
+package, or by the application itself), and runs the shared suites (see "Testing"):
+
+```ts
+import { ChunkedUploader, chunkStores, type ChunkStore } from '@leyyo/file-chunked';
+
+const store: ChunkStore = new FolderChunkStore('/var/uploads'); // the application's own store
+chunkStores.attach('main', store);
+ChunkedUploader.create().store('main').target(target).attach(); // `main` is the default
+```
 
 The calls of the fenced completion are required: `open` of the uploader refuses a store without
 `settleCompletion`, `renewClaim`, `markAssembled` or `removeInactive`
@@ -249,7 +257,8 @@ run it next to `chunkedUploadSuite` (see "Testing").
 `ChunkedUploader.create(name?)` (`main` by default) takes, each once, then `.attach()`:
 
 - `.store(name)`: the name of the store in `chunkStores` where the sessions and the chunks live,
-  `main` when left out. The store is attached on its own and shared by every pod (the next chunk
+  `main` when left out. Before 0.2.15 it took the store itself (`.store(fileChunkStore())`); the
+  store is now attached by name (`chunkStores.attach(name, store)`), and the uploader names it. The store is attached on its own and shared by every pod (the next chunk
   may reach another one): `ChunkedRecords.create(name).configure({ store }).attach()` of
   `@leyyo/file-chunked-records`, on any record store, or, for a service without a database,
   `ChunkedFiles.create(name).configure({ folder }).attach()` of `@leyyo/file-chunked-files`

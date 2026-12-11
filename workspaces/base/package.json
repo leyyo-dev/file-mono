@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "The file hook of the Leyyo platform: the port an outside file service implements and an SDK attaches, which Leyyo calls to save, claim, release and read files",
   "keywords": [
     "leyyo",
@@ -39,7 +39,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=24"

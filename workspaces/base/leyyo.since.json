@@ -1,0 +1,7 @@
+{
+  "leyyo.file.FileNotFoundError": "2.0.0",
+  "leyyo.file.FileState": "2.0.0",
+  "leyyo.file.FileState#claimed": "2.0.0",
+  "leyyo.file.FileState#newly": "2.0.0",
+  "leyyo.file.FileVersionConflictError": "2.0.0"
+}

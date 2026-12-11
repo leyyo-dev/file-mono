@@ -1,0 +1,6 @@
+{
+  "leyyo.file.direct.DirectUploadInvalidError": "2.0.0",
+  "leyyo.file.direct.DirectUploadKeyTakenError": "2.0.0",
+  "leyyo.file.direct.DirectUploadNotFoundError": "2.0.0",
+  "leyyo.file.direct.DirectUploadTooLargeError": "2.0.0"
+}
