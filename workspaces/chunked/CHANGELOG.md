@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.20 (2026-12-11)
+
+use backgroundWork's { isPending } instead of deferring the run by hand (common-1567)
+
 ## 0.2.19 (2026-12-11)
 
 memory refusal: the fix leads with the one-line reason for a single-pod application, the shared store second (common-1872)

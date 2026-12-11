@@ -274,14 +274,12 @@ export class ChunkedUploader {
       this._stopSweeps = backgroundWork.every(
         'leyyo.file.chunked.ChunkedUploader.sweep',
         every,
-        () => {
-          const work = this.sweep().catch((e: unknown) => {
+        () =>
+          this.sweep().catch((e: unknown) => {
             log.warn('sweep failed', { uploader: this.name, error: e });
-          });
-          // Deferred work: the stop waits for a sweep still removing uploads before the store closes.
-          backgroundWork.defer(work);
-          return work;
-        },
+          }),
+        // The stop waits for a sweep still removing uploads before the store closes.
+        { isPending: true },
       );
     }
   }
