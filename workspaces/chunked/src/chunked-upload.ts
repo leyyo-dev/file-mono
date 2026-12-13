@@ -11,7 +11,7 @@ import {
 } from '@leyyo/core';
 import { Delete, Get, Patch, Post } from '@leyyo/common-http';
 import type { ProbeCheckOptions } from '@leyyo/file-probe';
-import { HttpServerProvider } from '@leyyo/server';
+import { HttpServerProvider, StreamBody } from '@leyyo/server';
 import {
   CHUNKED_BUFFER_MAX_BYTES,
   ChunkedFileFormItems,
@@ -249,7 +249,8 @@ export const ChunkedUpload = def.factory((options: ChunkedUploadOptions): Univer
   validateOptions(options);
   const path = options.path ?? '';
   const one = `${path}/:uploadId`;
-  const parts = [Post(path), Get(one), Patch(one), Delete(one), Input('unknown')];
+  // A chunk comes as a stream, so its bytes are kept as they arrive (file-234).
+  const parts = [Post(path), Get(one), Patch(one), Delete(one), Input('unknown'), StreamBody()];
   return (value, context) => {
     const route: ChunkedRoute = {
       options,

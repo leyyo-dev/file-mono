@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 (2026-12-13)
+
+Write a tus chunk as it arrives: a cut chunk keeps the bytes that came (file-234)
+
 ## 0.1.3 (2026-12-11)
 
 file-chunked: test the drain's quiet window; file-chunked-files: test that a start drops an open chunk not at the upload's offset

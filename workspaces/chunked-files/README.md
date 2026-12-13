@@ -84,9 +84,11 @@ expiresAtMs })` writes a chunk into `<start>.open` as its bytes arrive and renam
   sends only the rest (file-t242). An open chunk of an upload that is not `uploading` at its
   offset is dropped (file-t248). A source that fails (the client went) keeps the bytes before it and says why
   (`failure`); bytes past the declared length are not written (`isPastLength`); another offset or
-  state writes nothing (`undefined`; file-t243). The uploader still hands the store whole chunks
-  (`append`): `@leyyo/server` reads a chunk's body whole before its route runs, so the uploader
-  calls `appendStream` once the server passes the body of a chunk as a stream.
+  state writes nothing (`undefined`; file-t243). The uploader calls it for every chunk at the
+  upload's offset: `@ChunkedUpload` takes its body as a stream (`@StreamBody` of
+  `@leyyo/server`), so a chunk cut by a client that went or by a kill keeps the bytes that arrived
+  (file-t249). A repeated chunk, or a server that reads the body whole (the memory server, a lazy
+  controller not loaded yet), still goes through `append`.
 - `done` uploads keep only their record, with the answer of their completion, until `doneKeepMs`;
   the sweep of the uploader removes them with the expired ones.
 - A chunk is one file, so the store's `maxChunkBytes` is 1 GiB; the body the server reads into

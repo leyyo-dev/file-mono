@@ -36,7 +36,7 @@ import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.er
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
 import { TusVersionUnsupportedError } from './errors/tus-version-unsupported.error.ts';
 import { UploadOffsetMismatchError } from './errors/upload-offset-mismatch.error.ts';
-import type { ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
+import type { ChunkStore, ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
 import { uploadEvents } from './upload-events.ts';
 
@@ -74,6 +74,12 @@ interface SentChunk {
  * termination, expiry and the completion that hands the file to the handler.
  * @see https://tus.io/protocols/resumable-upload
  */
+/** A chunk written as it arrives: its body and the store's streamed append. */
+interface StreamedChunk {
+  readonly stream: AsyncIterable<Uint8Array>;
+  readonly appendStream: NonNullable<ChunkStore['appendStream']>;
+}
+
 class UploadFlow {
   /**
    * The chunk of each upload being written in this process: from the start of its `PATCH` until
@@ -377,8 +383,14 @@ class UploadFlow {
     }
     const offset = tusHeaders.offset(request.headers['upload-offset']);
     const record = await this._find(call);
-    const bytes = this._bytesOf(request);
     const limitBytes = route.options.chunkSizeBytes;
+    const streamed = this._streamedOf(call, record, offset);
+    if (streamed !== undefined) {
+      return this._writeStream(call, written, record, streamed);
+    }
+    const stream = request.bodyStream;
+    const bytes =
+      stream === undefined ? this._bytesOf(request) : await this._readAll(stream, limitBytes);
     if (bytes.length > limitBytes) {
       throw new ChunkTooLargeError({ limitBytes });
     }
@@ -410,20 +422,141 @@ class UploadFlow {
       const now = await this._find(call);
       return this._repeat(call, now, { offset, length: bytes.length, digest });
     }
-    const next: ChunkedUploadRecord = {
+    return this._appended(call, {
       ...record,
       offsetBytes: offset + bytes.length,
       expiresAtMs,
       lastStartBytes: offset,
       lastDigest: digest,
-    };
+    });
+  }
+
+  /**
+   * The body and the store's streamed append of a chunk that is written as it arrives: a streamed
+   * body (`@StreamBody`), a store with `appendStream`, the chunk at the upload's offset and the
+   * upload taking chunks; `undefined` otherwise, and the chunk is read whole.
+   */
+  private _streamedOf(
+    call: Call,
+    record: ChunkedUploadRecord,
+    offset: number,
+  ): StreamedChunk | undefined {
+    const stream = call.request.bodyStream;
+    const store = call.uploader.store;
+    const appendStream = store.appendStream?.bind(store);
+    return stream === undefined ||
+      appendStream === undefined ||
+      offset !== record.offsetBytes ||
+      record.state !== 'uploading'
+      ? undefined
+      : { stream, appendStream };
+  }
+
+  /**
+   * A chunk at the offset of an upload that takes chunks, written as its bytes arrive
+   * (`ChunkStore.appendStream`, file-234): a chunk cut by a kill or a client that went keeps the
+   * bytes that arrived, and the client resumes after them, as with tus servers. A declared
+   * `Content-Length` too large for the chunk or past the upload's length is refused before a byte
+   * is written, as a whole chunk is; a body that turns out larger keeps the bytes before the limit.
+   */
+  private async _writeStream(
+    call: Call,
+    written: () => void,
+    record: ChunkedUploadRecord,
+    { stream, appendStream }: StreamedChunk,
+  ): Promise<unknown> {
+    const { request, route, uploader } = call;
+    const limitBytes = route.options.chunkSizeBytes;
+    const offset = record.offsetBytes;
+    const declared = Number(request.headers['content-length'] ?? Number.NaN);
+    if (Number.isSafeInteger(declared)) {
+      if (declared > limitBytes) {
+        throw new ChunkTooLargeError({ limitBytes });
+      }
+      if (offset + declared > record.lengthBytes) {
+        throw new ChunkPastLengthError({ lengthBytes: record.lengthBytes });
+      }
+    }
+    const expiresAtMs = (await uploader.now()) + uploader.settings.expiresInMs;
+    const result = await appendStream(record.id, {
+      startBytes: offset,
+      bytes: this._limited(stream, limitBytes),
+      expiresAtMs,
+    });
+    written();
+    if (result === undefined) {
+      // Another call moved the offset first; the stream was not read.
+      const bytes = await this._readAll(stream, limitBytes);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const now = await this._find(call);
+      return this._repeat(call, now, { offset, length: bytes.length, digest });
+    }
+    if (result.failure !== undefined) {
+      // The bytes before it are kept; the client finds them with HEAD.
+      throw BaseError.cast(result.failure);
+    }
+    if (result.isPastLength) {
+      throw new ChunkPastLengthError({ lengthBytes: record.lengthBytes });
+    }
+    if (result.sizeBytes === 0) {
+      return record.offsetBytes === record.lengthBytes
+        ? this._complete(call, record)
+        : this._accepted(call, record);
+    }
+    return this._appended(call, {
+      ...record,
+      offsetBytes: offset + result.sizeBytes,
+      expiresAtMs,
+      lastStartBytes: offset,
+      lastDigest: result.digest,
+    });
+  }
+
+  /** After a chunk was appended: the parts it fills are cut, the last one completes the upload. */
+  private async _appended(call: Call, next: ChunkedUploadRecord): Promise<unknown> {
     if (next.multipart !== undefined && next.offsetBytes < next.lengthBytes) {
       // The completion writes the parts of the last chunk itself.
-      await partCutter.cutQuietly(uploader, next, next.multipart);
+      await partCutter.cutQuietly(call.uploader, next, next.multipart);
     }
     return next.offsetBytes === next.lengthBytes
       ? this._complete(call, next)
       : this._accepted(call, next);
+  }
+
+  /**
+   * The bytes of a streamed chunk within `limitBytes`: past it `ChunkTooLargeError`, the bytes
+   * before it handed on.
+   * @yields {Uint8Array} The pieces of the chunk, in order.
+   * @throws {ChunkTooLargeError} 413.
+   */
+  private async *_limited(
+    stream: AsyncIterable<Uint8Array>,
+    limitBytes: number,
+  ): AsyncGenerator<Uint8Array> {
+    let size = 0;
+    for await (const piece of stream) {
+      size += piece.length;
+      if (size > limitBytes) {
+        throw new ChunkTooLargeError({ limitBytes });
+      }
+      yield piece;
+    }
+  }
+
+  /**
+   * A streamed chunk read whole, within `limitBytes`, for a chunk the store cannot take as it
+   * comes (a store without `appendStream`, a repeat, an upload being completed).
+   * @throws {ChunkTooLargeError} 413.
+   */
+  private async _readAll(
+    stream: AsyncIterable<Uint8Array>,
+    limitBytes: number,
+  ): Promise<Uint8Array> {
+    const pieces: Uint8Array[] = [];
+    for await (const piece of this._limited(stream, limitBytes)) {
+      pieces.push(piece);
+    }
+    return pieces.length === 1 && pieces[0] !== undefined ? pieces[0] : Buffer.concat(pieces);
   }
 
   /**

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.21 (2026-12-13)
+
+Write a tus chunk as it arrives: a cut chunk keeps the bytes that came (file-234)
+
 ## 0.2.20 (2026-12-11)
 
 use backgroundWork's { isPending } instead of deferring the run by hand (common-1567)

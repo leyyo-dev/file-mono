@@ -99,6 +99,31 @@ export interface ChunkWrite {
   readonly expiresAtMs: number;
 }
 
+/** A chunk whose bytes are written as they arrive (`ChunkStore.appendStream`). */
+export interface ChunkStreamWrite {
+  /** Where the chunk starts: the offset of the upload. */
+  readonly startBytes: number;
+  /** The bytes as they arrive: the body of the `PATCH` read as a stream. */
+  readonly bytes: AsyncIterable<Uint8Array>;
+  /** The new expiry of the upload, epoch milliseconds; written before the first byte. */
+  readonly expiresAtMs: number;
+}
+
+/** What `appendStream` kept of a chunk. */
+export interface ChunkStreamWritten {
+  /** How many bytes were kept; the offset of the upload moved by them. */
+  readonly sizeBytes: number;
+  /** The SHA-256 of the kept bytes (hex). */
+  readonly digest: string;
+  /** Bytes came past the declared length of the upload; they were not written. */
+  readonly isPastLength: boolean;
+  /**
+   * Why the bytes stopped before their end (the client went, the server cut the request, the
+   * chunk was too large); the bytes before it are kept, as after any cut.
+   */
+  readonly failure?: unknown;
+}
+
 /** The terminal action of the holder of a completion claim. */
 export type ChunkCompletion =
   | { readonly kind: 'release' }
@@ -149,6 +174,16 @@ export interface ChunkStore {
    * when the offset moved or the state changed (another call won); nothing is written then.
    */
   append(id: string, write: ChunkWrite): Promise<boolean>;
+  /**
+   * Optional: appends a chunk as its bytes arrive, so a store that keeps them as they come (a
+   * folder, `@leyyo/file-chunked-files`) keeps the bytes of a chunk cut by a kill or a client that
+   * went, and the client resumes after them (file-234). The same checks as `append`: `undefined`,
+   * with nothing read or written, when the upload is not `uploading` or its offset is not
+   * `write.startBytes`. The bytes past the declared length are not written; a source that fails
+   * keeps the bytes before it. The flow calls it when the server hands the body as a stream
+   * (`@StreamBody` of `@leyyo/server`), else `append` with the whole chunk.
+   */
+  appendStream?(id: string, write: ChunkStreamWrite): Promise<ChunkStreamWritten | undefined>;
   /**
    * Takes the completion of an upload whose every byte arrived: `uploading`, or `completing` with
    * a claim that ended before `nowMs`, becomes `completing` until `untilMs`. `false` when another

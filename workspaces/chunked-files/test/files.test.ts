@@ -1,15 +1,17 @@
-import { afterAll, afterEach, describe, test } from 'vitest';
+import { afterAll, afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect } from 'node:net';
 import { Readable } from 'node:stream';
-import { config, DeveloperError } from '@leyyo/core';
+import { config, DeveloperError, Output, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import {
+  ChunkedUpload,
   chunkStores,
   ChunkedUploader,
   chunkedUploaders,
@@ -17,6 +19,7 @@ import {
   type ChunkedUploadRecord,
 } from '@leyyo/file-chunked';
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
+import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 // Relative: the package resolves by its name once the lock file has it (npm install).
 import { ChunkedFiles } from '../src/chunked-files.ts';
@@ -251,6 +254,63 @@ describe('the chunk store on the file system', () => {
     assert.equal(past.isPastLength, true);
     assert.equal((await store.find(record.id))?.offsetBytes, 12);
     assert.deepEqual([...(await readAll(store, record.id))], [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]);
+  });
+
+  test('[file-t249] a chunk cut mid-body on the network keeps the bytes that arrived; HEAD answers them', async () => {
+    await uploaderOn(false)('cut', {});
+    @Controller({ path: '/cut' })
+    class CutController {
+      @ChunkedUpload({ path: '/files', uploader: 'cut', chunkSizeBytes: 1024, maxSizeBytes: 4096 })
+      @Output('unknown')
+      upload(): Promise<unknown> {
+        return Promise.resolve({});
+      }
+    }
+    const http = server();
+    httpServer.mount({ controllers: [CutController] });
+    await chunkedUploaders.start();
+    const { port } = await http.listen();
+    onTestFinished(async () => {
+      await httpServer.close();
+      httpServer.$testReset();
+      provider.$testClear('http-server');
+      await chunkedUploaders.stop();
+    });
+    const base = `http://127.0.0.1:${String(port)}`;
+    const tus = { 'Tus-Resumable': '1.0.0' };
+    const created = await fetch(`${base}/cut/files`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': '2000' },
+    });
+    assert.equal(created.status, 201);
+    const path = new URL(created.headers.get('location') ?? '', base).pathname;
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(
+        `PATCH ${path} HTTP/1.1\r\nHost: x\r\nTus-Resumable: 1.0.0\r\n` +
+          'Content-Type: application/offset+octet-stream\r\nUpload-Offset: 0\r\n' +
+          'Content-Length: 1000\r\n\r\n',
+      );
+      socket.write(new Uint8Array(300).fill(5), () => {
+        // The client goes before the rest of its 1000 bytes.
+        setTimeout(() => socket.destroy(), 50);
+      });
+    });
+    socket.on('error', () => undefined);
+    await vi.waitFor(async () => {
+      const head = await fetch(`${base}${path}`, { method: 'HEAD', headers: tus });
+      assert.equal(head.headers.get('upload-offset'), '300');
+    });
+    const rest = await fetch(`${base}${path}`, {
+      method: 'PATCH',
+      headers: {
+        ...tus,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '300',
+      },
+      body: new Uint8Array(700).fill(6),
+    });
+    assert.equal(rest.status, 204);
+    assert.equal(rest.headers.get('upload-offset'), '1000');
   });
 
   test('[file-t244] the setup: configure once, attach only configured, the folder from FILE_CHUNKED_FILES_FOLDER per name, none refused at open', async () => {

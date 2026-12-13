@@ -48,6 +48,8 @@ export { ChunkedMemoryConfig } from './config/chunked-memory.config.ts';
 export type {
   ChunkPart,
   ChunkStore,
+  ChunkStreamWrite,
+  ChunkStreamWritten,
   ChunkWrite,
   ChunkedUploadAnswer,
   ChunkCompletion,

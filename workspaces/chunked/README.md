@@ -284,10 +284,13 @@ bytes that arrived (`@leyyo/server` reads a cut `application/offset+octet-stream
 bytes, server-t553). The uploads' drain then waits for every chunk being written in the process,
 and for one that starts within 100 ms after the last, until its bytes are in the store
 (`uploadFlow.settle`; file-t239, file-t247, file-t240), so after the restart `HEAD` answers the byte the
-client stood at, as after any cut. The stores close later, at shutdown. A kill (SIGKILL) loses
-the bytes of the chunk still in memory: the server hands a chunk to its route whole, so only a
-store that writes a chunk as it arrives keeps them (`appendStream` of
-`@leyyo/file-chunked-files`, once the server passes the body as a stream; todo file-234).
+client stood at, as after any cut. The stores close later, at shutdown. A chunk comes to its route
+as a stream (`@StreamBody` of `@leyyo/server`): a store with `appendStream` (`@leyyo/file-chunked-files`)
+writes it as it arrives, so after a kill (SIGKILL) too the next start keeps the bytes that arrived
+(file-234). A store without it (records in a database, the memory store) takes the chunk whole
+(`append`) and loses the bytes of a chunk still arriving at a kill. A `Content-Length` larger than
+`chunkSizeBytes` or past the upload's length is refused before a byte is written; a streamed body
+that turns out larger keeps the bytes before the limit and answers 413.
 
 ## Events of an upload
 

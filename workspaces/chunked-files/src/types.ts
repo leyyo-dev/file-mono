@@ -1,4 +1,6 @@
-import type { ChunkStore } from '@leyyo/file-chunked';
+import type { ChunkStore, ChunkStreamWrite, ChunkStreamWritten } from '@leyyo/file-chunked';
+
+export type { ChunkStreamWrite, ChunkStreamWritten };
 
 /** The settings of a chunk store on the file system. */
 export interface FilesChunkStoreOptions {
@@ -7,31 +9,6 @@ export interface FilesChunkStoreOptions {
    * `<FILE_CHUNKED_FILES_FOLDER>/<name>`. Pods share it only on a shared volume.
    */
   readonly folder?: string;
-}
-
-/** A chunk whose bytes are written as they arrive (`FilesChunkStore.appendStream`). */
-export interface ChunkStreamWrite {
-  /** Where the chunk starts: the offset of the upload. */
-  readonly startBytes: number;
-  /** The bytes as they arrive: the body of the `PATCH` read as a stream. */
-  readonly bytes: AsyncIterable<Uint8Array>;
-  /** The new expiry of the upload, epoch milliseconds; written before the first byte. */
-  readonly expiresAtMs: number;
-}
-
-/** What `appendStream` kept of a chunk. */
-export interface ChunkStreamWritten {
-  /** How many bytes were kept; the offset of the upload moved by them. */
-  readonly sizeBytes: number;
-  /** The SHA-256 of the kept bytes (hex). */
-  readonly digest: string;
-  /** Bytes came past the declared length of the upload; they were not written. */
-  readonly isPastLength: boolean;
-  /**
-   * Why the bytes stopped before their end (the client went, the server cut the request); the
-   * bytes before it are kept, as after any cut.
-   */
-  readonly failure?: unknown;
 }
 
 /**
@@ -47,8 +24,8 @@ export interface FilesChunkStore extends ChunkStore {
    * the client stood at (file-234). The same checks as `append`: `undefined`, with nothing
    * written, when the upload is not `uploading` or its offset is not `write.startBytes`. The bytes
    * past the declared length are not written; a source that fails keeps the bytes before it.
-   * The uploader calls `append` with whole chunks until the server hands a chunk to its route as
-   * a stream.
+   * The uploader calls it when the server hands the chunk to its route as a stream (`@StreamBody`
+   * of `@leyyo/server`), else `append` with the whole chunk.
    */
   appendStream(id: string, write: ChunkStreamWrite): Promise<ChunkStreamWritten | undefined>;
 }
