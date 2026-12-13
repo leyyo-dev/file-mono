@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.22 (2026-12-13)
+
+Cut the parts a chunk cut mid-body filled at once (file-250)
+
 ## 0.2.21 (2026-12-13)
 
 Write a tus chunk as it arrives: a cut chunk keeps the bytes that came (file-234)

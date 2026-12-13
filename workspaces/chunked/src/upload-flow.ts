@@ -492,7 +492,16 @@ class UploadFlow {
       return this._repeat(call, now, { offset, length: bytes.length, digest });
     }
     if (result.failure !== undefined) {
-      // The bytes before it are kept; the client finds them with HEAD.
+      // The bytes before it are kept; the client finds them with HEAD. The parts they fill are cut
+      // now, as after a whole chunk, so they do not wait on disk for the next one (file-250).
+      const offsetBytes = offset + result.sizeBytes;
+      if (
+        result.sizeBytes > 0 &&
+        record.multipart !== undefined &&
+        offsetBytes < record.lengthBytes
+      ) {
+        await partCutter.cutQuietly(uploader, { ...record, offsetBytes }, record.multipart);
+      }
       throw BaseError.cast(result.failure);
     }
     if (result.isPastLength) {

@@ -87,6 +87,8 @@ const opened = async (root: string): Promise<FilesChunkStore> => {
 
 const server = () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
 
+const MIB = 1024 * 1024;
+
 /** An uploader on a files store of a new folder; `main` takes a bucket when asked. */
 const uploaderOn =
   (hasBucket: boolean) =>
@@ -311,6 +313,65 @@ describe('the chunk store on the file system', () => {
     });
     assert.equal(rest.status, 204);
     assert.equal(rest.headers.get('upload-offset'), '1000');
+  });
+
+  test('[file-t251] the parts a chunk cut mid-body filled are cut at once, not with the next chunk', async () => {
+    const uploader = await uploaderOn(true)('main', {});
+    @Controller({ path: '/parts' })
+    class PartsController {
+      @ChunkedUpload({
+        path: '/files',
+        uploader: 'main',
+        chunkSizeBytes: 8 * MIB,
+        maxSizeBytes: 16 * MIB,
+      })
+      @Output('unknown')
+      upload(): Promise<unknown> {
+        return Promise.resolve({});
+      }
+    }
+    const http = NodeHttpProvider.create()
+      .http({ port: 0, host: '127.0.0.1', bodyLimitBytes: 8 * MIB })
+      .attach();
+    httpServer.mount({ controllers: [PartsController] });
+    await chunkedUploaders.start();
+    const { port } = await http.listen();
+    onTestFinished(async () => {
+      await httpServer.close();
+      httpServer.$testReset();
+      provider.$testClear('http-server');
+      await chunkedUploaders.stop();
+    });
+    const base = `http://127.0.0.1:${String(port)}`;
+    const tus = { 'Tus-Resumable': '1.0.0' };
+    const created = await fetch(`${base}/parts/files`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': String(12 * MIB) },
+    });
+    assert.equal(created.status, 201);
+    const path = new URL(created.headers.get('location') ?? '', base).pathname;
+    const id = path.split('/').at(-1) ?? '';
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(
+        `PATCH ${path} HTTP/1.1\r\nHost: x\r\nTus-Resumable: 1.0.0\r\n` +
+          'Content-Type: application/offset+octet-stream\r\nUpload-Offset: 0\r\n' +
+          `Content-Length: ${String(8 * MIB)}\r\n\r\n`,
+      );
+      socket.write(new Uint8Array(6 * MIB).fill(7), () => {
+        // The client goes before the rest of its chunk; 6 MiB fill the first 5 MiB part.
+        setTimeout(() => socket.destroy(), 50);
+      });
+    });
+    socket.on('error', () => undefined);
+    await vi.waitFor(
+      async () => {
+        assert.deepEqual(
+          (await uploader.store.parts(id)).map((i) => [i.partNumber, i.sizeBytes]),
+          [[1, 5 * MIB]],
+        );
+      },
+      { timeout: 5000 },
+    );
   });
 
   test('[file-t244] the setup: configure once, attach only configured, the folder from FILE_CHUNKED_FILES_FOLDER per name, none refused at open', async () => {

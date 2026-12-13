@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 (2026-12-13)
+
+Cut the parts a chunk cut mid-body filled at once (file-250)
+
 ## 0.1.5 (2026-12-13)
 
 Raise the floor of @leyyo/file-chunked in file-chunked-files to the stream types
