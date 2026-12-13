@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-13)
+
+Raise the floor of @leyyo/file-chunked in file-chunked-files to the stream types
+
 ## 0.1.4 (2026-12-13)
 
 Write a tus chunk as it arrives: a cut chunk keeps the bytes that came (file-234)
