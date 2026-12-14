@@ -88,6 +88,11 @@ class UploadFlow {
    * a client resending the cut chunk got 409). Another pod's write is not seen.
    */
   private readonly _writing = new Map<string, Promise<void>>();
+  /**
+   * The creation running per uploader and caller in this pod: the next one of the same caller
+   * waits for it, so a burst of one client counts its uploads one by one (file-175).
+   */
+  private readonly _creating = new Map<string, Promise<unknown>>();
   /** How many chunk writes started in this process: `settle` sees one that began meanwhile. */
   private _started = 0;
 
@@ -180,8 +185,56 @@ class UploadFlow {
     }
     const metadata = tusHeaders.metadata(request.headers['upload-metadata']);
     this._checkDeclared(route, metadata.values, lengthBytes);
-    const nowMs = await uploader.now();
     const callerKey = call.owner ?? this._peerKey(call);
+    const queueKey = `${uploader.name}\u0000${callerKey}`;
+    const before = this._creating.get(queueKey);
+    const created = (async () => {
+      await before?.catch(() => undefined);
+      return this._open(call, callerKey, lengthBytes, metadata);
+    })();
+    this._creating.set(queueKey, created);
+    let record: ChunkedUploadRecord;
+    try {
+      record = await created;
+    } finally {
+      if (this._creating.get(queueKey) === created) {
+        this._creating.delete(queueKey);
+      }
+    }
+    await uploadEvents.emit(uploader, 'created', uploadEvents.createdOf(record));
+    response.setStatus(201);
+    // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
+    response.setHeader('Tus-Version', TUS_VERSION);
+    response.setHeader('Tus-Extension', TUS_EXTENSIONS);
+    response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));
+    response.setHeader('Location', `${this._trimSlashes(request.path)}/${record.id}`);
+    response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
+    response.setHeader('Upload-Offset', '0');
+    if (lengthBytes === 0) {
+      // An empty upload is complete at once; the answer stays the creation's.
+      const result = await this._complete(call, record);
+      response.setStatus(201);
+      return result;
+    }
+    return undefined;
+  }
+
+  /**
+   * Writes a new upload of a caller within `maxActivePerCaller`. The uploads are counted before
+   * the write (no parts are begun for a caller at the limit) and again after it, since the
+   * creations of other pods are not queued with this one: a write that went past the limit is
+   * removed with its parts and refused. Two creations of other pods at the same moment may both be
+   * refused then (the client tries again); the limit is never passed.
+   * @throws {ChunkedUploadLimitError} when the caller has its limit of uploads running.
+   */
+  private async _open(
+    call: Call,
+    callerKey: string,
+    lengthBytes: number,
+    metadata: ReturnType<typeof tusHeaders.metadata>,
+  ): Promise<ChunkedUploadRecord> {
+    const { uploader } = call;
+    const nowMs = await uploader.now();
     const { maxActivePerCaller } = uploader.settings;
     if ((await uploader.store.countActive(callerKey, nowMs)) >= maxActivePerCaller) {
       throw new ChunkedUploadLimitError({ limit: maxActivePerCaller });
@@ -209,22 +262,12 @@ class UploadFlow {
       await partCutter.discard(uploader, record);
       throw e;
     }
-    await uploadEvents.emit(uploader, 'created', uploadEvents.createdOf(record));
-    response.setStatus(201);
-    // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
-    response.setHeader('Tus-Version', TUS_VERSION);
-    response.setHeader('Tus-Extension', TUS_EXTENSIONS);
-    response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));
-    response.setHeader('Location', `${this._trimSlashes(request.path)}/${record.id}`);
-    response.setHeader('Upload-Expires', tusHeaders.expires(record.expiresAtMs));
-    response.setHeader('Upload-Offset', '0');
-    if (lengthBytes === 0) {
-      // An empty upload is complete at once; the answer stays the creation's.
-      const result = await this._complete(call, record);
-      response.setStatus(201);
-      return result;
+    if ((await uploader.store.countActive(callerKey, nowMs)) > maxActivePerCaller) {
+      await uploader.store.remove(id);
+      await partCutter.discard(uploader, record);
+      throw new ChunkedUploadLimitError({ limit: maxActivePerCaller });
     }
-    return undefined;
+    return record;
   }
 
   /**

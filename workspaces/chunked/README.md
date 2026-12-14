@@ -371,7 +371,10 @@ ChunkedUploader.create().target('frames').hook('main').attach();
   completes it too. With native parts the object stays and the retry takes it (see
   "Native parts").
 - More than `maxActivePerCaller` uploads of one caller: 429. An anonymous caller counts by the
-  address of the connection (`peer` of the core's `CallRequest`), never by `X-Forwarded-For` (file-t52).
+  address of the connection (`peer` of the core's `CallRequest`), never by `X-Forwarded-For` (file-t52). Creations
+  at once never pass the limit (file-t252): a pod takes those of one caller one by one, and each
+  counts again after its write, removing it and its parts when it went past; two creations of
+  other pods at the same moment may both get 429 then, and the client tries again.
 - Another caller, an expired, terminated or unknown upload, or the address on another route: 404.
 - A bucket whose `put` fails (one never connected: 503): the last `PATCH` answers its error
   (file-t66). The wait for the `put` to take the bytes is bounded by `completionLeaseMs`: a `put`

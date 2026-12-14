@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.23 (2026-12-14)
+
+Creations of one caller at once never pass maxActivePerCaller (file-175)
+
 ## 0.2.22 (2026-12-13)
 
 Cut the parts a chunk cut mid-body filled at once (file-250)

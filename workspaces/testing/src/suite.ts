@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, test } from 'vitest';
+import { afterAll, beforeAll, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -87,6 +87,7 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
     let bucket: BucketBase | undefined;
     let tempDir = '';
     let main: ChunkedUploader;
+    let limited: ChunkedUploader;
     const kept: { file?: ChunkedFile; bytes?: Uint8Array; mode?: number } = {};
     const state = { failNext: false, failBig: false };
     /** The gate of `/slow`: the handler tells it entered, then waits until it is opened. */
@@ -264,7 +265,7 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
       config.load({ sources: [testTool.source({})] });
       const server = setup.server();
       main = await setup.uploader('main', { tempDir });
-      await setup.uploader('limited', { maxActivePerCaller: 2, tempDir });
+      limited = await setup.uploader('limited', { maxActivePerCaller: 2, tempDir });
       await chunkedUploaders.start();
       bucket = main.hasTarget ? main.target : undefined;
       httpServer.mount({ controllers: [UploadController] });
@@ -667,6 +668,43 @@ export function chunkedUploadSuite(label: string, setup: ChunkedSuiteSetup): voi
         (await create('/limited', 100, {}, { 'test-user': 'someone-else' })).res.status,
         201,
       );
+    });
+
+    test('[file-t252] creations of one caller at once never pass maxActivePerCaller', async () => {
+      const user = { 'test-user': `u-${randomBytes(4).toString('hex')}` };
+      // A count that answers late, so every creation counts before any is written.
+      const { store } = limited;
+      const count = store.countActive.bind(store);
+      const own = Object.getOwnPropertyDescriptor(store, 'countActive');
+      Object.defineProperty(store, 'countActive', {
+        configurable: true,
+        value: async (callerKey: string, nowMs: number): Promise<number> => {
+          const counted = await count(callerKey, nowMs);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return counted;
+        },
+      });
+      onTestFinished(() => {
+        if (own === undefined) {
+          Reflect.deleteProperty(store, 'countActive');
+        } else {
+          Object.defineProperty(store, 'countActive', own);
+        }
+      });
+      const created = await Promise.all(
+        Array.from({ length: 6 }, () => create('/limited', 100, {}, user)),
+      );
+      const statuses = created.map((c) => c.res.status).sort();
+      assert.deepEqual(statuses, [201, 201, 429, 429, 429, 429]);
+      for (const { res, url } of created) {
+        if (res.status === 201) {
+          const headers = { ...tus, ...user };
+          assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 204);
+        }
+      }
+      // The refused ones left nothing behind: the caller has its two slots again.
+      assert.equal((await create('/limited', 100, {}, user)).res.status, 201);
+      assert.equal((await create('/limited', 100, {}, user)).res.status, 201);
     });
 
     test('[file-t52] anonymous callers count by the address of the connection, never by X-Forwarded-For', async () => {

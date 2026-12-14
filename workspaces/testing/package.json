@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-testing",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "The shared tests of the chunked upload stores of the Leyyo platform, on Vitest (chunkedUploadSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
