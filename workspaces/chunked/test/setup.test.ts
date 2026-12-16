@@ -4,6 +4,10 @@ import { backgroundWork, config, DeveloperError, provider } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { buckets } from '@leyyo/bucket';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { UPLOAD_FILE_PREFIX, uploadFiles } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
 import {
   ChunkedUpload,
@@ -236,5 +240,30 @@ describe('the sweep of an uploader', () => {
     release();
     await backgroundWork.settle();
     assert.equal(backgroundWork.pending, 0);
+  });
+});
+
+describe('the temp files of a crashed process', () => {
+  test('[file-t253] open removes the temp files a process that no longer runs left in the temp folder', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'leyyo-chunked-sweep-'));
+    try {
+      // A process id no process has: the files of a crash before the restart.
+      const left = join(dir, `${UPLOAD_FILE_PREFIX}2147483646-left`);
+      const other = join(dir, 'not-an-upload.txt');
+      await writeFile(left, 'x');
+      await writeFile(other, 'y');
+      chunkStores.attachMemory('swept');
+      const uploader = ChunkedUploader.create('swept')
+        .store('swept')
+        .options({ tempDir: dir, sweepIntervalMs: 0 })
+        .attach();
+      await uploader.open();
+      assert.deepEqual(await readdir(dir), ['not-an-upload.txt']);
+      assert.ok(uploadFiles.newPath(dir).startsWith(join(dir, UPLOAD_FILE_PREFIX)));
+      await uploader.close();
+    } finally {
+      uploadFiles.$testReset();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

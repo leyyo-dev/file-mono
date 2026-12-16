@@ -11,6 +11,7 @@ import {
 } from '@leyyo/core';
 import type { BucketBase, BucketPool } from '@leyyo/bucket';
 import type { FileHook, FileHookPool } from '@leyyo/file';
+import { uploadFiles } from '@leyyo/server';
 import { chunkStores, CHUNK_STORE_DEFAULT_NAME } from './chunk-stores.ts';
 import { partCutter } from './part-cutter.ts';
 import type { ChunkStore } from './store.ts';
@@ -268,6 +269,8 @@ export class ChunkedUploader {
     }
     await this.store.open();
     this._isOpen = true;
+    // The temp files a crashed process of this pod left (`uploadFiles.sweep`, once per folder).
+    await uploadFiles.sweep(this.settings.tempDir);
     await this.sweep();
     const every = this.settings.sweepIntervalMs;
     if (every > 0) {

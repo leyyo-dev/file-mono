@@ -1,7 +1,5 @@
-import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, mkdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, rm } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
@@ -9,6 +7,7 @@ import type { BucketBase } from '@leyyo/bucket';
 import type { FileLookup } from '@leyyo/file';
 import { fileProber } from '@leyyo/file-probe';
 import type { FileProbe } from '@leyyo/file-upload';
+import { uploadFiles } from '@leyyo/server';
 import { CHUNKED_BUFFER_MAX_BYTES, type ChunkedFileForm } from './chunked-file-form.ts';
 import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
@@ -162,7 +161,7 @@ class ChunkAssembler {
       return { ...base, bytes: written.bytes };
     }
     const path = written.path ?? '';
-    return { ...base, path, moveTo: (destination) => this._move(path, destination) };
+    return { ...base, path, moveTo: (destination) => uploadFiles.move(path, destination) };
   }
 
   /**
@@ -182,19 +181,6 @@ class ChunkAssembler {
         uploader: target.uploader.name,
         error: e,
       });
-    }
-  }
-
-  /** Moves a temp file: a rename, or a copy across devices. */
-  private async _move(path: string, destination: string): Promise<void> {
-    try {
-      await rename(path, destination);
-    } catch (e) {
-      if ((e as { code?: unknown }).code !== 'EXDEV') {
-        throw BaseError.from(e, 'The temp file of a chunked upload could not be moved');
-      }
-      await copyFile(path, destination);
-      await rm(path, { force: true });
     }
   }
 
@@ -244,7 +230,9 @@ class ChunkAssembler {
   }
 
   /**
-   * Writes the chunks into a new temp file of mode 0600 with a random name.
+   * Writes the chunks into a new temp file of mode 0600, named as the server names the temp files
+   * of uploads (`uploadFiles.newPath`: the process id and a random part), so the sweep of a
+   * restarted pod removes those of a process that crashed (file-2).
    * @throws {ChunkedUploadCorruptError} 409 when the chunks do not add up to the length; the file
    * is removed.
    */
@@ -256,7 +244,7 @@ class ChunkAssembler {
   ): Promise<Written> {
     const { lengthBytes } = record;
     const dir = target.uploader.settings.tempDir;
-    const path = join(dir, `${randomBytes(18).toString('base64url')}.part`);
+    const path = uploadFiles.newPath(dir);
     const deadline = this._deadline(target, record);
     let sizeBytes = 0;
     try {

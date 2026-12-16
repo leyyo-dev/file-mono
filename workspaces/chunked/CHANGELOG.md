@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.24 (2026-12-16)
+
+Chunked uploads name, move and sweep their temp files through uploadFiles of the server (file-2)
+
 ## 0.2.23 (2026-12-14)
 
 Creations of one caller at once never pass maxActivePerCaller (file-175)

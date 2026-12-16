@@ -326,7 +326,11 @@ uploader.on('expired', (e) => quotas.release(e.uploader, e.ids));
 `ChunkedFile`: `uploadId`, `form`, `name` (declared), `mediaType` (from the magic bytes),
 `sizeBytes`, `probe`, `checked` (the instance of the content rules), `metadata`, `owner`, and by
 its form `key` and `bucket`, `bytes`, or `path` with `moveTo(destination)`. A temp file has mode
-0600 and a random name, and is removed when the handler's call ends unless it was moved.
+0600 and the name the server gives the temp files of uploads (`uploadFiles.newPath` of
+`@leyyo/server`: `leyyo-upload-`, the process id, a random part), and is removed when the
+handler's call ends unless it was moved. The files a crashed process left in `tempDir` are
+removed when the uploader opens after the restart (`uploadFiles.sweep`), as the server removes
+those of its multipart uploads.
 
 ## Through a file hook
 
