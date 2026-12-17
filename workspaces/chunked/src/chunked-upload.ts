@@ -4,14 +4,13 @@ import {
   defineInterceptor,
   DeveloperError,
   Input,
-  provider,
   type AnyClass,
   type HandlerContext,
   type UniversalDecorator,
 } from '@leyyo/core';
-import { Delete, Get, Patch, Post } from '@leyyo/common-http';
+import { BodyLimit, Delete, Get, Options, Patch, Post } from '@leyyo/common-http';
 import type { ProbeCheckOptions } from '@leyyo/file-probe';
-import { HttpServerProvider, StreamBody } from '@leyyo/server';
+import { StreamBody } from '@leyyo/server';
 import {
   CHUNKED_BUFFER_MAX_BYTES,
   ChunkedFileFormItems,
@@ -51,7 +50,9 @@ export interface ChunkedUploadOptions {
    */
   readonly path?: string;
   /**
-   * The largest chunk (`PATCH` body), in bytes; a larger one answers 413. The client sends chunks
+   * The largest chunk (`PATCH` body), in bytes; a larger one answers 413. It is the
+   * `@BodyLimit` of the routes too, so it replaces the server's `bodyLimitBytes` for them, larger
+   * or smaller. The client sends chunks
    * of at most this size (`chunkSize` of tus-js-client). Not the part size of the storage: the
    * chunks are put together and streamed into the bucket, whose driver picks its own parts (S3: 5
    * MiB at least, but the last).
@@ -163,8 +164,9 @@ const def = defineInterceptor<ChunkedRoute>({
 });
 
 /**
- * Checks a route at the start: its uploader exists, its chunk fits the store and the body limit
- * of the HTTP server, and its form fits the uploader.
+ * Checks a route at the start: its uploader exists, its chunk fits the store, and its form fits
+ * the uploader. The body limit of the HTTP server is not checked: the routes read their bodies
+ * within `@BodyLimit(chunkSizeBytes)`, which replaces the server's limits for them (file-254).
  */
 function checkAtStart(route: ChunkedRoute): void {
   const uploader = chunkedUploaders.find(route.uploader);
@@ -195,20 +197,6 @@ function checkAtStart(route: ChunkedRoute): void {
       },
     );
   }
-  const server = provider.find(HttpServerProvider);
-  if (server !== undefined && chunkSizeBytes > server.bodyLimitBytes) {
-    throw new DeveloperError(
-      'leyyo.file.chunked.chunk-over-body-limit',
-      `${where} takes chunks of ${String(chunkSizeBytes)} bytes; the HTTP server reads bodies of at most ${String(server.bodyLimitBytes)}`,
-      {
-        route: route.member,
-        chunkSizeBytes,
-        bodyLimitBytes: server.bodyLimitBytes,
-        hint: 'A chunk is the body of a PATCH; the server refuses a body over its bodyLimitBytes before the route runs.',
-        fix: `Raise bodyLimitBytes of the server (.http({ bodyLimitBytes: ${String(chunkSizeBytes)} })), or take smaller chunks.`,
-      },
-    );
-  }
   if (route.options.as === 'bucket' && !uploader.hasTarget) {
     throw new DeveloperError(
       'leyyo.file.chunked.no-target',
@@ -225,7 +213,8 @@ function checkAtStart(route: ChunkedRoute): void {
 /**
  * Takes chunked, resumable uploads by the tus protocol 1.0 on a method of a controller: the
  * decorator adds the routes (`POST <path>` creates, `HEAD <path>/:uploadId` tells the offset,
- * `PATCH` takes a chunk, `DELETE` terminates; `GET` answers like `HEAD`), so front ends use
+ * `PATCH` takes a chunk, `DELETE` terminates; `GET` answers like `HEAD`; `OPTIONS` of both paths
+ * tells `Tus-Version`, `Tus-Extension` and `Tus-Max-Size`), so front ends use
  * tus-js-client or Uppy. Every route runs the security of the method and its class first. The
  * sessions and the chunks live in the store of the route's uploader, shared by every pod; when
  * the last chunk arrives they are put together into the target bucket, a buffer or a temp file,
@@ -242,15 +231,29 @@ function checkAtStart(route: ChunkedRoute): void {
  * }
  * ```
  *
- * The method takes no route or `@Input` decorator of its own: the decorator gives them.
+ * The method takes no route, `@Input` or `@BodyLimit` decorator of its own: the decorator gives
+ * them, the body limit as `chunkSizeBytes` (a second `@BodyLimit` on the method is refused, one on
+ * the class does not reach these routes).
  * @see https://tus.io/protocols/resumable-upload
  */
 export const ChunkedUpload = def.factory((options: ChunkedUploadOptions): UniversalDecorator => {
   validateOptions(options);
   const path = options.path ?? '';
   const one = `${path}/:uploadId`;
-  // A chunk comes as a stream, so its bytes are kept as they arrive (file-234).
-  const parts = [Post(path), Get(one), Patch(one), Delete(one), Input('unknown'), StreamBody()];
+  // A chunk comes as a stream, so its bytes are kept as they arrive (file-234). The routes read
+  // bodies of at most one chunk, whatever the server's `bodyLimitBytes` (file-254): a chunk is the
+  // raw body of a PATCH, with no framing around it, so no headroom is added.
+  const parts = [
+    Post(path),
+    Options(path),
+    Get(one),
+    Patch(one),
+    Delete(one),
+    Options(one),
+    Input('unknown'),
+    StreamBody(),
+    BodyLimit(options.chunkSizeBytes),
+  ];
   return (value, context) => {
     const route: ChunkedRoute = {
       options,

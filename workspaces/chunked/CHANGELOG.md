@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.25 (2026-12-17)
+
+Chunk routes take their chunk size as body limit; tus OPTIONS answered (file-254)
+
 ## 0.2.24 (2026-12-16)
 
 Chunked uploads name, move and sweep their temp files through uploadFiles of the server (file-2)

@@ -107,17 +107,22 @@ new tus.Upload(file, {
 
 ## Routes
 
-`@ChunkedUpload({ path })` adds four routes to the method, which takes no route or `@Input` of its
-own; every one runs the security of the method and its class first.
+`@ChunkedUpload({ path })` adds the routes below to the method, which takes no route, `@Input` or
+`@BodyLimit` of its own; every one runs the security of the method and its class first.
 
-| Route                           | tus         | Answer                                                                                                          |
-| ------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------- |
-| `POST <path>`                   | creation    | 201, `Location`, `Upload-Expires`, `Tus-Version`, `Tus-Extension`, `Tus-Max-Size`                               |
-| `HEAD <path>/:uploadId` (`GET`) | core        | 200, `Upload-Offset`, `Upload-Length`, `Upload-Metadata`, `Cache-Control: no-store`                             |
-| `PATCH <path>/:uploadId`        | core        | 204 with `Upload-Offset`; the last chunk answers what the handler returns (200), or 204 when it returns nothing |
-| `DELETE <path>/:uploadId`       | termination | 204, then 404                                                                                                   |
+| Route                                           | tus         | Answer                                                                                                          |
+| ----------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------- |
+| `POST <path>`                                   | creation    | 201, `Location`, `Upload-Expires`, `Tus-Version`, `Tus-Extension`, `Tus-Max-Size`                               |
+| `HEAD <path>/:uploadId` (`GET`)                 | core        | 200, `Upload-Offset`, `Upload-Length`, `Upload-Metadata`, `Cache-Control: no-store`                             |
+| `PATCH <path>/:uploadId`                        | core        | 204 with `Upload-Offset`; the last chunk answers what the handler returns (200), or 204 when it returns nothing |
+| `DELETE <path>/:uploadId`                       | termination | 204, then 404                                                                                                   |
+| `OPTIONS <path>` and `OPTIONS <path>/:uploadId` | core        | 204, `Tus-Version`, `Tus-Extension`, `Tus-Max-Size`, `Allow`                                                    |
 
-Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412.
+Every answer carries `Tus-Resumable: 1.0.0`; a request without it is 412, but `OPTIONS`, which
+never names the version. A CORS preflight (`OPTIONS` with `Access-Control-Request-Method`) is
+answered by the HTTP server before any route, with its CORS rules, so it never reaches the route;
+a plain `OPTIONS` gets the CORS headers as every answer does (file-t256). The `OPTIONS` routes run
+the security of the method like the others.
 
 A chunk whose body is cut (the client went, the server cut a stalled request) keeps the bytes that
 arrived before the cut, as tus servers do: `@leyyo/server` hands them to the `PATCH` route, which
@@ -155,9 +160,14 @@ other steps answer with headers and no body and are never checked (`ANSWERS_STEP
 `chunkSizeBytes` is not the part size of the storage. Without native parts (below) the chunks are
 kept in the database of the uploader, and at the end they are streamed in order into the bucket's
 `put`, whose driver uploads in parts of its own (S3 and every S3-compatible storage: parts of at
-least 5 MiB but the last, through `Upload` of the AWS SDK). A chunk must fit the body limit of the
-HTTP server (`bodyLimitBytes`, 1 MiB by default) and the row limit of the store; the start checks
-both.
+least 5 MiB but the last, through `Upload` of the AWS SDK). A chunk must fit the row limit of the
+store, which the start checks. The server's `bodyLimitBytes` (1 MiB by default) does not bound it:
+the routes carry `@BodyLimit(chunkSizeBytes)`, which replaces the server's limits for them (larger
+or smaller; `route.bodyLimitBytes` of `routesOf`), so the server's limit stays small for the other
+routes (file-t255). The `PATCH` body is the chunk itself, with no framing, so the limit is exactly
+`chunkSizeBytes`. A `@BodyLimit` on the class does not reach these routes, and one on the method is
+refused when the class is decorated (`leyyo.core.decorator.repeated`, file-t257). It needs
+`@leyyo/server` 2.0.126 and `@leyyo/common-http` 2.0.81 or later.
 
 ## Native parts
 

@@ -8,7 +8,6 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UPLOAD_FILE_PREFIX, uploadFiles } from '@leyyo/server';
-import { NodeHttpProvider } from '@leyyo/server-node';
 import {
   ChunkedUpload,
   ChunkedUploader,
@@ -80,7 +79,7 @@ describe('the start checks of @ChunkedUpload', () => {
     assert.equal(keyOf(error), 'leyyo.file.chunked.uploader-missing');
   });
 
-  test("[file-t28] a chunk over the store's limit or the server's body limit stops the start", async () => {
+  test("[file-t28] a chunk over the store's limit stops the start", async () => {
     const small: ChunkStore = { ...memoryChunkStore(), name: 'small', maxChunkBytes: 100 };
     class Routes {
       @ChunkedUpload({ chunkSizeBytes: 4096 })
@@ -94,20 +93,6 @@ describe('the start checks of @ChunkedUpload', () => {
     assert.equal(
       keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
       'leyyo.file.chunked.chunk-over-store',
-    );
-    chunkedUploaders.$testReset();
-    class Bigger {
-      @ChunkedUpload({ chunkSizeBytes: 4096 })
-      uploaded(file: ChunkedFile): ChunkedFile {
-        return file;
-      }
-    }
-    assert.ok(typeof Bigger === 'function');
-    NodeHttpProvider.create().http({ port: 0, bodyLimitBytes: 1000 }).attach();
-    ChunkedUploader.create().attach();
-    assert.equal(
-      keyOf(await testTool.rejectionOf(chunkedUploaders.start())),
-      'leyyo.file.chunked.chunk-over-body-limit',
     );
   });
 

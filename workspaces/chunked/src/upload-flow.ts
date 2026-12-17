@@ -48,6 +48,12 @@ const log = logger.named('leyyo.file.chunked.UploadFlow');
  */
 const SETTLE_QUIET_MS = 100;
 
+/** The methods of the creation's path, in the order of the server's `Allow`. */
+const CREATION_ALLOW = 'POST, OPTIONS';
+
+/** The methods of an upload's path (`HEAD` through the `GET` route). */
+const UPLOAD_ALLOW = 'GET, HEAD, PATCH, DELETE, OPTIONS';
+
 /** One call of a route: what every step needs. */
 interface Call extends AssemblyTarget {
   readonly ctx: HandlerContext;
@@ -126,6 +132,10 @@ class UploadFlow {
     const call = this._callOf(ctx, route, handler);
     call.response.setHeader('Tus-Resumable', TUS_VERSION);
     try {
+      if (call.request.method === 'OPTIONS') {
+        // The client asks what the server takes, before it knows the version: never checked.
+        return this._options(call);
+      }
       this._checkVersion(call.request);
       switch (call.request.method) {
         case 'POST':
@@ -135,10 +145,12 @@ class UploadFlow {
         case 'DELETE':
           return await this._terminate(call);
         case 'GET':
+        case 'HEAD':
         case 'PUT':
           // GET and HEAD (the router answers HEAD with the GET route); no PUT route is made.
           return await this._head(call);
       }
+      return undefined;
     } catch (e) {
       throw errorHeaders.set(BaseError.cast(e), { 'Tus-Resumable': TUS_VERSION });
     }
@@ -174,6 +186,22 @@ class UploadFlow {
     }
   }
 
+  /**
+   * `OPTIONS` of the creation or of an upload: 204 with what the routes take (`Tus-Version`,
+   * `Tus-Extension`, `Tus-Max-Size`) and the methods of the path (`Allow`, as the server's own
+   * answer gave). A CORS preflight never gets here: the server answers it before any route.
+   */
+  private _options(call: Call): unknown {
+    const { response, route } = call;
+    const isUpload = call.request.params['uploadId'] !== undefined;
+    response.setStatus(204);
+    response.setHeader('Tus-Version', TUS_VERSION);
+    response.setHeader('Tus-Extension', TUS_EXTENSIONS);
+    response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));
+    response.setHeader('Allow', isUpload ? UPLOAD_ALLOW : CREATION_ALLOW);
+    return undefined;
+  }
+
   /** `POST`: checks what the client declares and starts an upload; 201 with its `Location`. */
   private async _create(call: Call): Promise<unknown> {
     const { request, response, route, uploader } = call;
@@ -203,7 +231,7 @@ class UploadFlow {
     }
     await uploadEvents.emit(uploader, 'created', uploadEvents.createdOf(record));
     response.setStatus(201);
-    // No OPTIONS of our own (the server answers it), so the creation tells what OPTIONS would.
+    // The creation tells what OPTIONS does too, for clients that never ask OPTIONS.
     response.setHeader('Tus-Version', TUS_VERSION);
     response.setHeader('Tus-Extension', TUS_EXTENSIONS);
     response.setHeader('Tus-Max-Size', String(route.maxSizeBytes));

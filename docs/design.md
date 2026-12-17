@@ -36,8 +36,12 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   takes `as: 'buffer'` (the bytes, with a hard `maxSizeBytes` of at most 256 MiB, refused at the
   creation) or `as: 'path'` (a temp file of mode 0600 with a random name, removed when the call
   ends unless moved). The chunks are deleted from the database after every completion.
-- **Chunk size:** `chunkSizeBytes` bounds a `PATCH` body (413) and must fit the server's
-  `bodyLimitBytes` and the store's row limit (`maxChunkBytes`); it is not the storage's part
+- **Chunk size:** `chunkSizeBytes` bounds a `PATCH` body (413) and must fit the store's row
+  limit (`maxChunkBytes`). It is the `@BodyLimit` of the routes (file-254, 2026-12-17), which
+  replaces the server's `bodyLimitBytes` for them, so the server keeps a small limit for every
+  other route; before it, a chunk over the server's limit stopped the start. It is a decorator
+  option, read when the class is decorated: a value from config is read before the controller
+  class loads. No headroom: the body is the raw chunk. It is not the storage's part
   size, since the chunks are put together before the put, except with native parts (below).
 - **Native parts (file-1, 2026-11-28):** for `as: 'bucket'` on a target with `hasMultipart`
   (`@leyyo/bucket` 2.0.37 on) and a file larger than one part, the creation starts the multipart
@@ -192,8 +196,11 @@ repository's own.
 
 ### Where Leyyo departs from tus
 
-- No `OPTIONS` of our own: the HTTP server answers `OPTIONS` (CORS, `Allow`). The creation's answer
-  carries `Tus-Version`, `Tus-Extension` and `Tus-Max-Size` instead.
+- `OPTIONS` of the creation and of an upload is a route of its own (`@Options`, file-254,
+  2026-12-17): 204 with `Tus-Version`, `Tus-Extension`, `Tus-Max-Size`, `Tus-Resumable` and the
+  `Allow` the server's own answer gave; it runs the security of the method like every route. A CORS
+  preflight is still answered by the server before any route. The creation's answer keeps the
+  same headers, for clients that never send `OPTIONS`.
 - `GET <path>/:uploadId` answers like `HEAD` (the router serves `HEAD` with the `GET` route).
 - No `Upload-Defer-Length` (400): the declared rules check the size before a byte is sent.
 - No `creation-with-upload`, `checksum`, `concatenation` and no `X-HTTP-Method-Override`.
