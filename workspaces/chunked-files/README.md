@@ -128,6 +128,13 @@ on a second connection and the longest delay of the server's event loop; a secon
 same upload without the bucket and without the folder store. The numbers and what they showed are
 in `docs/design.md` of the repository ("The processor time of a chunk").
 
+On an Apple M3 Max with `@leyyo/bucket` 2.0.50 and `@leyyo/bucket-fs` 2.0.34 (2026-12-24, three
+runs, a load average of 8–18 from other work on the machine): 35–39 ms of processor time per
+8 MiB chunk, 21–26 ms of time, a small request waits 2.1–2.6 ms at the longest on average, and
+the server ends at 283–310 MiB of RSS. What is left is the shape, not a slow line: with a folder
+bucket every byte is written to the chunk file, to the part file and, at the completion, to the
+object.
+
 ## Testing
 
 The store runs the shared suites of `@leyyo/file-testing`: `chunkStoreSuite` (the calls of a

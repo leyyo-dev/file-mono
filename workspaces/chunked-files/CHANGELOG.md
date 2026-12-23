@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 (2026-12-24)
+
+one part buffer per upload on bucket 2.0.50; file hooks and chunked uploaders attached late are opened (file-236, record-39)
+
 ## 0.1.8 (2026-12-23)
 
 a chunked upload reads its parts straight into their buffer and writes arrived pieces in batches (file-236)

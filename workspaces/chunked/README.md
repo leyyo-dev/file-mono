@@ -172,7 +172,7 @@ refused when the class is decorated (`leyyo.core.decorator.repeated`, file-t257)
 ## Native parts
 
 With `as: 'bucket'`, a target bucket that has multipart uploads (`hasMultipart` of
-`@leyyo/bucket` 2.0.37 or later: S3 and its vendors, Azure, GCS, the file system and SFTP drivers,
+`@leyyo/bucket` 2.0.50 or later: S3 and its vendors, Azure, GCS, the file system and SFTP drivers,
 the memory bucket) and a file larger than one part, the chunks go to the bucket's multipart upload
 while they arrive, so the file is never copied a second time at the end (file-t139):
 
@@ -183,6 +183,12 @@ while they arrive, so the file is never copied a second time at the end (file-t1
 - The chunks gather in the store until a part is full; every full part goes to `putPart`, is kept
   in the store (`keepPart`) and the chunks it covers are dropped. The store holds about one part of
   an upload at a time.
+- The parts of an upload are read into one buffer of the part size, its own: `putPart` keeps no
+  reference to the bytes once it settles (`@leyyo/bucket` 2.0.50), so the next part fills it
+  again. An upload in flight therefore holds one part of memory (5 MiB for files up to 48.8 GiB)
+  until its last part, its removal, or 5 seconds without a part. A part write that fails or is
+  left behind at a stall keeps its buffer to itself; the next part gets a new one (file-t277,
+  file-t278).
 - The completion writes the rest as the last part, marks the upload assembled and calls
   `completeMultipart`. The head the probe reads is read back from the finished object with one
   ranged `get`.
@@ -290,7 +296,12 @@ application gets ready: a setup never attached, a route naming a missing uploade
 store's or the server's limit, or `as: 'bucket'` without a target stops the start (file-t26, file-t27, file-t28, file-t29). Expired uploads
 are swept at the start and every `sweepIntervalMs`, on a loop of `backgroundWork` (`@leyyo/core`);
 a running sweep is deferred work, so the stop of the application waits for it before the store
-closes. Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
+closes. An uploader attached after the host's ready hook (inside a later ready hook, or while the
+application runs) is opened as it is attached, with its store and its sweep: inside the start one
+that cannot open stops the start (at verify); once the application runs its failure is logged as
+an error and never thrown into the `.attach()` (file-t280). A call in the same turn as such an
+attach does not wait for the opening, and a class with `@ChunkedUpload` loaded while the
+application runs gets no start check. Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
 the records store does), so every pod judges expiries and completion claims by one clock.
 
 A graceful stop keeps the chunks that were arriving (file-233). The drain of `ChunkedUploadHost`

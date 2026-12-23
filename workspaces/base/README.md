@@ -89,6 +89,11 @@ if (hook.hasContent) {
 
 - `fileHooks`: the pool by name, `main` by default (`get`, `find`, `list`); a setup left without
   `.attach()` is attached at bootstrap. Names are kebab-case and unique.
+- `FileHookHost` opens every hook at bootstrap and closes them at shutdown. A hook attached after
+  that (inside a ready hook, or while the application runs) is opened as it is attached: inside
+  the start a hook that cannot open stops the start (at verify); once the application runs its
+  failure is logged as an error and never thrown into the `.attach()` that added it
+  (`@leyyo/core` 2.0.269 or later).
 - A flag is true when the hook overrides the method; an optional call the hook lacks is the
   developer error `leyyo.file.hook.unsupported`.
 - Every call may come again: `claim`, `release` and `delete` are idempotent; `save` with the same

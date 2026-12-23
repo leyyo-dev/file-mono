@@ -298,5 +298,9 @@ the parts in `chunked_upload_bucket_parts`, the document store in a collection o
   a broken file.
 - Files of one part or less, and targets without multipart uploads, keep the old path, with no
   setting.
+- The parts of an upload are read into one buffer, its own, filled again for each part
+  (`@leyyo/bucket` 2.0.50 promises that `putPart` keeps no reference to the bytes): on a folder
+  bucket about 6.5 % less processor time per chunk and 60–70 MiB less memory for a 192 MiB upload
+  (2026-12-24; file-t277, file-t278).
 
 **file-u148** file-t139, file-t140, file-t141, file-t142, file-t143, file-t144, file-t145, file-t146

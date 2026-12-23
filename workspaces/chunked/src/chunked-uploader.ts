@@ -1,6 +1,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  type AttachWatch,
+  createAttachWatch,
   attachGuard,
   backgroundWork,
   container,
@@ -606,10 +608,21 @@ export interface ChunkedUploaderPool {
    * Opens every uploader (its target, its store, the sweep) after checking the setups and the
    * routes; done by the lifecycle (`ChunkedUploadHost`), by a test itself.
    * @throws {DeveloperError} `leyyo.file.chunked.not-attached` for a setup never attached, and the
-   * errors of the route checks and of `ChunkedUploader.open`.
+   * errors of the route checks and of `ChunkedUploader.open`. From here until `stop`, an uploader
+   * attached later is opened as it is attached (record-39).
    */
   start(): Promise<void>;
-  /** Stops the sweeps. */
+  /**
+   * Waits for the uploaders attached since `start` (inside a ready hook that runs after the
+   * host's), whose open began as they were attached; `ChunkedUploadHost` calls it once every ready
+   * hook ran, so an uploader that cannot open (its store, its target, a refused memory store) stops
+   * the start there, as in `start`. An uploader attached after it (while the application runs) is
+   * opened at once too; its failure is logged as an error and never thrown into the caller of
+   * `attach()`, and its routes answer `leyyo.file.chunked.not-open` or the store's own error.
+   * @throws {unknown} what the open of such an uploader threw.
+   */
+  startLate(): Promise<void>;
+  /** Stops the sweeps, after the opens still running ended. */
   stop(): Promise<void>;
   /**
    * Only for tests: forgets every uploader, setup and route check (of `@ChunkedUpload`), after
@@ -641,6 +654,10 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
   private readonly _setups: ChunkedUploaderSetup[] = [];
   private readonly _checks: (() => void)[] = [];
   private _view: ChunkedUploaderPoolLeyyo | undefined;
+  /** Between `start` and `stop`: an uploader attached meanwhile is opened as it is attached. */
+  private _isOpening = false;
+  /** The opens of the uploaders attached since `start` (`createAttachWatch` of `@leyyo/core`). */
+  private readonly _watch: AttachWatch<ChunkedUploader> = createAttachWatch<ChunkedUploader>();
 
   get $leyyo(): ChunkedUploaderPoolLeyyo {
     this._view ??= {
@@ -697,12 +714,25 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
     for (const check of this._checks) {
       check();
     }
-    for (const uploader of this._uploaders.values()) {
+    // The list of this start: what is attached from here on opens by itself (`_openLate`).
+    const uploaders = [...this._uploaders.values()];
+    this._watch.begin();
+    this._isOpening = true;
+    for (const uploader of uploaders) {
       await uploader.open();
     }
   }
 
+  async startLate(): Promise<void> {
+    await this._watch.settle();
+  }
+
   async stop(): Promise<void> {
+    // An uploader attached from here on waits for the next start.
+    this._isOpening = false;
+    // An open still running ends first, so no sweep starts after the stop.
+    await this._watch.pending();
+    this._watch.unwatch();
     for (const uploader of this._uploaders.values()) {
       await uploader.close();
     }
@@ -715,7 +745,26 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
     this._uploaders.clear();
     this._setups.length = 0;
     this._checks.length = 0;
+    this._isOpening = false;
+    this._watch.$testReset();
     chunkStores.$testReset();
+  }
+
+  /**
+   * Opens an uploader attached after `start`: its target and hook, its store (a memory one checked
+   * against the environment), the first sweep and the sweep's timer. `startLate` waits for it
+   * during the start; after it a failure is logged as an error, never thrown into the caller of
+   * `attach()`.
+   */
+  private _openLate(uploader: ChunkedUploader): void {
+    // Begun before `attach()` returns; what `open` throws at once rejects it like a failed open.
+    const opening = (async (): Promise<void> => uploader.open())();
+    this._watch.late(opening, (e) => {
+      log.error('a chunked uploader attached after the start failed to open', e, {
+        uploader: uploader.name,
+        store: uploader.storeName,
+      });
+    });
   }
 
   private _add(uploader: ChunkedUploader): void {
@@ -731,6 +780,9 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
       );
     }
     this._uploaders.set(uploader.name, uploader);
+    if (this._isOpening) {
+      this._openLate(uploader);
+    }
   }
 }
 

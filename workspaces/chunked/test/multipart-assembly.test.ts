@@ -506,3 +506,215 @@ test.skipIf(IS_DIST)(
     }
   },
 );
+
+/** An upload of native parts of 3 bytes with `bytes` appended, and a fake bucket that records its part writes. */
+const partUploadOf = async (
+  id: string,
+  bytes: readonly number[],
+  store = memoryChunkStore(),
+): Promise<{
+  readonly store: ReturnType<typeof memoryChunkStore>;
+  readonly record: ChunkedUploadRecord;
+}> => {
+  await store.create({
+    id,
+    uploader: 'main',
+    route: 'Files.upload',
+    callerKey: 'caller',
+    // Longer than what the tests append: a cut reads the appended bytes, not the declared length.
+    lengthBytes: 64,
+    offsetBytes: 0,
+    metadata: {},
+    state: 'uploading',
+    createdAtMs: 0,
+    expiresAtMs: 10_000,
+    multipart: { key: id, uploadId: 'native', partBytes: 3 },
+  });
+  assert.equal(
+    await store.append(id, {
+      startBytes: 0,
+      bytes: new Uint8Array(bytes),
+      digest: 'd',
+      expiresAtMs: 10_000,
+    }),
+    true,
+  );
+  const record = await store.find(id);
+  assert.ok(record);
+  return { store, record };
+};
+
+test.skipIf(IS_DIST)(
+  '[file-t277] the parts of an upload are read into one buffer, its own, given up when the upload ends',
+  async () => {
+    const one = await partUploadOf('reuse-one', [1, 2, 3, 4, 5, 6, 7, 8]);
+    // The second upload of the same uploader, in the same store.
+    const other = await partUploadOf('reuse-other', [9, 9, 9], one.store);
+    assert.ok(one.record.multipart);
+    assert.ok(other.record.multipart);
+    // What the bucket saw at each write: the buffer behind the bytes, and a copy of them.
+    const writes: {
+      readonly key: string;
+      readonly buffer: ArrayBufferLike;
+      readonly seen: number[];
+    }[] = [];
+    const target = {
+      putPart: (upload: { key: string }, partNumber: number, bytes: Uint8Array) => {
+        writes.push({ key: upload.key, buffer: bytes.buffer, seen: [...bytes] });
+        return Promise.resolve({
+          partNumber,
+          etag: `e${String(partNumber)}`,
+          sizeBytes: bytes.length,
+        });
+      },
+      abortMultipart: () => Promise.resolve(),
+    };
+    const uploaderOf = (store: ReturnType<typeof memoryChunkStore>): ChunkedUploader =>
+      ({
+        name: 'main',
+        store,
+        target,
+        settings: { completionLeaseMs: 60_000 },
+      }) as unknown as ChunkedUploader;
+    const deadline = new StallDeadline(60_000);
+    try {
+      const uploader = uploaderOf(one.store);
+      // Two whole parts while the chunks arrive, then the short last one at the completion.
+      await partCutter.cut(uploader, one.record, one.record.multipart, { isLast: false, deadline });
+      await partCutter.cut(uploader, other.record, other.record.multipart, {
+        isLast: false,
+        deadline,
+      });
+      const parts = await partCutter.cut(uploader, one.record, one.record.multipart, {
+        isLast: true,
+        deadline,
+      });
+      const mine = writes.filter((w) => w.key === 'reuse-one');
+      assert.deepEqual(
+        mine.map((w) => w.seen),
+        [
+          [1, 2, 3],
+          [4, 5, 6],
+          [7, 8],
+        ],
+      );
+      assert.deepEqual(
+        parts.map((p) => p.endBytes),
+        [3, 6, 8],
+      );
+      // One buffer for every part of the upload, the last part a view of it.
+      assert.equal(mine[1]?.buffer, mine[0]?.buffer);
+      assert.equal(mine[2]?.buffer, mine[0]?.buffer);
+      // Never the buffer of another upload.
+      const others = writes.filter((w) => w.key === 'reuse-other');
+      assert.equal(others.length, 1);
+      assert.notEqual(others[0]?.buffer, mine[0]?.buffer);
+      // Given up with the upload: a part written again after the last one starts from a new buffer.
+      assert.equal(
+        await one.store.append('reuse-one', {
+          startBytes: 8,
+          bytes: new Uint8Array([10, 11, 12]),
+          digest: 'd',
+          expiresAtMs: 10_000,
+        }),
+        true,
+      );
+      const grown = await one.store.find('reuse-one');
+      assert.ok(grown?.multipart);
+      await partCutter.cut(uploader, grown, grown.multipart, { isLast: false, deadline });
+      const after = writes.filter((w) => w.key === 'reuse-one').at(-1);
+      assert.deepEqual(after?.seen, [10, 11, 12]);
+      assert.notEqual(after.buffer, mine[0]?.buffer);
+      // And with a removed upload: the buffer kept by the write above is not the next one's.
+      await partCutter.discard(uploader, grown);
+      assert.equal(
+        await one.store.append('reuse-one', {
+          startBytes: 11,
+          bytes: new Uint8Array([13, 14, 15]),
+          digest: 'd',
+          expiresAtMs: 10_000,
+        }),
+        true,
+      );
+      const last = await one.store.find('reuse-one');
+      assert.ok(last?.multipart);
+      await partCutter.cut(uploader, last, last.multipart, { isLast: false, deadline });
+      assert.notEqual(writes.at(-1)?.buffer, after.buffer);
+    } finally {
+      deadline.stop();
+    }
+  },
+);
+
+test.skipIf(IS_DIST)(
+  '[file-t278] a part write that failed or was left behind at a stall keeps its buffer to itself: the next part gets a new one',
+  async () => {
+    const { store, record } = await partUploadOf('reuse-failed', [1, 2, 3, 4, 5, 6]);
+    const { multipart } = record;
+    assert.ok(multipart);
+    const seen: Uint8Array[] = [];
+    const late = Promise.withResolvers<undefined>();
+    const write = vi
+      .fn()
+      .mockImplementationOnce((_upload: unknown, _partNumber: number, bytes: Uint8Array) => {
+        // A write that succeeds: its buffer is the upload's from here on.
+        seen.push(bytes);
+        return Promise.resolve({ partNumber: 1, etag: 'e1', sizeBytes: 3 });
+      })
+      .mockImplementationOnce((_upload: unknown, _partNumber: number, bytes: Uint8Array) => {
+        // A write that fails (a timeout, an abort of the driver).
+        seen.push(bytes);
+        return Promise.reject(new ServiceUnavailableError({ op: 'putPart' }));
+      })
+      .mockImplementationOnce(async (_upload: unknown, _partNumber: number, bytes: Uint8Array) => {
+        // A write that hangs past its stall and still reads its bytes afterwards.
+        seen.push(bytes);
+        await late.promise;
+        return { partNumber: 2, etag: 'late', sizeBytes: bytes.length };
+      })
+      .mockImplementation((_upload: unknown, partNumber: number, bytes: Uint8Array) => {
+        seen.push(bytes);
+        return Promise.resolve({ partNumber, etag: 'current', sizeBytes: bytes.length });
+      });
+    const uploader = {
+      name: 'main',
+      store,
+      target: { putPart: write },
+      // Short: the wait for the late write of the same part number is half of it.
+      settings: { completionLeaseMs: 40 },
+    } as unknown as ChunkedUploader;
+    const cutOf = (
+      deadline: InstanceType<typeof StallDeadline>,
+    ): ReturnType<typeof partCutter.cut> =>
+      partCutter.cut(uploader, record, multipart, { isLast: false, deadline });
+    const failing = new StallDeadline(60_000);
+    const hanging = new StallDeadline(60_000);
+    const passing = new StallDeadline(60_000);
+    try {
+      // Part 1 is written, part 2 fails.
+      await assert.rejects(cutOf(failing), (e: unknown) => e instanceof ServiceUnavailableError);
+      assert.equal(seen.length, 2);
+      assert.equal(seen[1]?.buffer, seen[0]?.buffer);
+      // Part 2 again: not the buffer of the failed write. It hangs; the cut is left at its stall.
+      const hung = cutOf(hanging);
+      const stalled = assert.rejects(hung, (e: unknown) => e instanceof ChunkedUploadStalledError);
+      await testTool.until(() => seen.length === 3);
+      assert.notEqual(seen[2]?.buffer, seen[1]?.buffer);
+      hanging.cancel(new ChunkedUploadStalledError({ stallMs: 60_000 }));
+      await stalled;
+      // Part 2 once more, while the hung write still has its bytes: a new buffer again, and the
+      // bytes of the hung write stay as they were.
+      await cutOf(passing);
+      assert.equal(seen.length, 4);
+      assert.notEqual(seen[3]?.buffer, seen[2]?.buffer);
+      assert.notEqual(seen[3]?.buffer, seen[1]?.buffer);
+      assert.deepEqual([...(seen[2] ?? [])], [4, 5, 6]);
+      assert.deepEqual([...(seen[3] ?? [])], [4, 5, 6]);
+    } finally {
+      late.resolve(undefined);
+      failing.stop();
+      hanging.stop();
+      passing.stop();
+    }
+  },
+);

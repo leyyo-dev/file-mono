@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "The file hook of the Leyyo platform: the port an outside file service implements and an SDK attaches, which Leyyo calls to save, claim, release and read files",
   "keywords": [
     "leyyo",
@@ -62,11 +62,11 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.269",
     "@leyyo/file-types": "^0.1.2"
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.269",
     "@leyyo/file-types": "*",
     "@leyyo/test": "^2.0.28"
   }

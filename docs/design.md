@@ -370,9 +370,10 @@ What changed here:
   fill, so a kill keeps what it kept before (file-t242). On the upload without a bucket: 22.3
   against 25.9 ms (−14 %); with the bucket −6 %.
 - Tried and not kept: a fixed batch of a megabyte before a write gained the same 6 % but lost up
-  to a megabyte of arrived bytes at a kill (file-234 promises them); one part buffer reused for
-  every part gained 6.5 % (and 50 MiB of RSS) but needs `putPart` to promise that it keeps no
-  reference to the bytes, which `@leyyo/bucket` does not say.
+  to a megabyte of arrived bytes at a kill (file-234 promises them). One part buffer reused for
+  every part gained 6.5 % (and 50 MiB of RSS) but needed `putPart` to promise that it keeps no
+  reference to the bytes, which `@leyyo/bucket` did not say then; it does since 2.0.50, and the
+  buffer is reused (below, 2026-12-24).
 - The SHA-256 stays: the repeat check is the design's ("Repeats"), and it costs 3 ms.
 
 What is left is not in this repository (measured here on a patched copy of `@leyyo/bucket-fs`,
@@ -382,6 +383,77 @@ thread pool) takes the wait of the small request from 7.0 to 1.2 ms, the process
 a megabyte takes the completion from 380 to 225 ms for 192 MiB (50 to 45 ms per chunk); both
 together 40 ms per chunk and 20.6 ms of time. After them the collector and the second write of
 every byte (a part file, then the object) are the distance to tus, which appends to one file.
+
+#### On `@leyyo/bucket` 2.0.50, and one part buffer per upload (2026-12-24)
+
+Both cuts above were published in `@leyyo/bucket` 2.0.50 and `@leyyo/bucket-fs` 2.0.34 (the part's
+hash off the event loop; a completion copies its parts with one reused buffer of a megabyte), and
+`putPart` now promises that no driver reads `bytes` after the call settles (its JSDoc,
+bucket-t339). With that promise the part cutter keeps **one part buffer per upload**
+(`partCutter._buffers`): a part is read into it, handed to `putPart`, and the next part of the
+same upload fills it again; the last, shorter part is a view of it.
+
+- The buffer is in its slot only while no part uses it: a cut takes it out and puts it back after
+  a part write that succeeded (or a read whose part another cutter had kept meanwhile). So it is
+  never the buffer of two parts in flight, and never of two uploads.
+- **A failed or stalled part drops its buffer** (decided by proposal, 2026-12-24). The promise of
+  `putPart` holds once the call _settles_. A write left behind at the stall deadline has not
+  settled (`putPart` takes no signal here, see `cut`), and a driver whose own timeout or abort
+  rejects the call may, at that edge, still have a request body on its way. So only a write that
+  resolved gives the buffer back; after a rejection, a stall or a failed or left-behind read
+  (which could still write into it) the buffer is left to whoever still holds it and the next part
+  allocates a new one (file-t278). The cost is one allocation per failed part.
+- It is given up when the upload ends: after the last part, when the upload is discarded
+  (terminated, expired, a refused completion), and after 5 seconds without a part
+  (`PART_BUFFER_IDLE_MS`, decided by proposal, 2026-12-24), so an upload whose client went holds
+  no part of memory until it expires. Between two chunks of a running upload the buffer stays:
+  an upload in flight holds `partBytes` (5 MiB for files up to 48.8 GiB) all the time, where it
+  held them only during a part write before. A last part with no buffer kept gets one of its own
+  size, as before (file-t277).
+- `@leyyo/file-chunked` needs `@leyyo/bucket` 2.0.50 for it (its peer range says so): with an
+  older bucket a driver could keep the bytes it was given.
+
+Measured with the same bench on the same machine, Node.js 26.12.1, `@leyyo/core` 2.0.276,
+`@leyyo/server` 2.0.141, `@leyyo/bucket` 2.0.50, `@leyyo/bucket-fs` 2.0.34, 2026-12-24, three
+runs each, before and after interleaved (one build, `part-cutter.js` swapped), while other agents
+worked on the machine: the load average was 7–9 in the first pair, 9–16 in the second and 16–30
+in the third, so the third pair is the weakest. Medians of 7 uploads for the processor time and
+the RSS, means for the others.
+
+| Per 8 MiB chunk                           | 2026-12-23, old bucket | New bucket     | New bucket, one part buffer |
+| ----------------------------------------- | ---------------------- | -------------- | --------------------------- |
+| processor time of the server              | 52–56 ms               | 37.7–47.1 ms   | 35.3–38.8 ms                |
+| of it: system                             | 13–14 ms               | 11.3–15.5 ms   | 11.3–13.5 ms                |
+| of it: the main thread                    | 25 ms                  | 12.7–17.4 ms   | 12.1–14.2 ms                |
+| time                                      | 30–33 ms               | 21.2–37.5 ms   | 20.8–26.0 ms                |
+| longest wait of a small request           | 6.9–7.3 ms             | 1.8–4.7 ms     | 2.1–2.6 ms                  |
+| longest delay of the event loop           | 7.9–8.7 ms             | 3.2–6.5 ms     | 3.5–3.9 ms                  |
+| RSS of the server after the uploads       | not kept               | 345–383 MiB    | 283–310 MiB                 |
+| load average of the machine in these runs | 9–14                   | 7.1, 9.3, 16.2 | 8.4, 15.5, 17.6             |
+
+- The new bucket alone: 38 ms of processor time per chunk at a load of 7–13 (38.3 in a first run
+  at 13.5, then 37.7 and 41.2; 47.1 at a load of 16), against 52–56 the day before, and the small
+  request waits 1.8–2.1 ms on average (0.9–1.3 ms in the best upload of a run, 4–5 ms in the
+  worst) where it waited 7. That is what the patched copy had shown (40 ms, 1.2 ms).
+- The reused buffer: 37.7 → 35.3 and 41.2 → 38.5 ms in the two pairs at a comparable load
+  (−6.4 %, −6.6 %; the third pair, 47.1 → 38.8, moved with the load), and 62–73 MiB less RSS
+  (−18 to −20 %). The wait of the small request does not change within what the runs can tell.
+- The same upload without a bucket is the path this change does not touch: 21.7–29.7 ms, moving
+  with the load only.
+
+What is left is structural, and not a cut of a line:
+
+- **Every byte is written twice more than tus writes it**: into the chunk file of the store, into
+  the part file of the bucket, and at the completion from the part into the object. tus's own
+  server appends to one file. Native parts exist so that a store shared by pods (a database)
+  holds one part at most; a folder store on the same disk as a folder bucket pays for a shape it
+  does not need. Closing it means a path where the chunk goes to the bucket without the store in
+  between, which is another design, not a cut of this one.
+- **The collector**: the buffers of the socket's pieces still live for milliseconds each, and V8
+  answers external memory with full collections. The part buffer no longer adds to them; how many
+  collections are left was not counted on the new bucket (`--trace-gc` was not run today).
+- Against tus's own server (14–16 ms per chunk in the comparison) nothing was measured today; the
+  comparison lives in leyyo/nest-vs-leyyo-mono.
 
 ### Extension points (`prd.2.3`)
 
@@ -525,12 +597,54 @@ range?)` for downloads through the service (`hasContent`), `replace(id, content,
 - `AcmeFileHook.create(name?)` of the SDK returns a `FileHookSetup`; `.attach()` adds the hook to
   `fileHooks`, a pool by name with `main` as the default; a setup left without `.attach()` is
   attached at bootstrap (`FileHookHost`), which then opens every hook and closes them at shutdown.
+  A hook attached after that is opened as it is attached (below, "What is attached late").
   The setup checks the caller (`attachGuard`, `skipCreator`): only the application attaches.
 - `FileHookMemory` of `@leyyo/file/testing` is for tests only (`prv.6.8`, `prv.6.11`): it keeps the
   files and every call, deletes a file once its last owner released it, and `expireNewly()` plays
   the service's expiry.
 - The pool is also on `globalThis` (`FILE_HOOKS_KEY`), so `@leyyo/entity` finds it without a
   dependency (below).
+
+### What is attached late (record-39, 2026-12-24)
+
+Three hosts of this repository act at a stage of the lifecycle. What each did with something
+attached after its hook ran, and what it does now:
+
+- **`FileHookHost`** (`@leyyo/file`, bootstrap). A hook attached later (inside a ready hook, or
+  while the application runs) was never opened, silently, and still closed at shutdown: a hook
+  whose `open` makes its client answered its first call without one. Now `fileHooks` opens a hook
+  as it is attached, from `start` until `stop` (`_openLate`, on `createAttachWatch` of
+  `@leyyo/core` 2.0.269, as leyyo/lock-mono does): the host waits for these opens at verify
+  (`startLate`), so one that fails inside the start stops the start; once the application runs
+  the failure is logged as an error (`a file hook attached after the start failed to open`) and
+  never thrown into the caller of `attach()`. The shutdown waits for an open still running before
+  it closes the hooks (file-t279).
+- **`ChunkedUploadHost`** (`@leyyo/file-chunked`, ready). It opens the uploaders, and an uploader
+  opens what it names: its target, its hook, its chunk store, the first sweep and the sweep's
+  timer. An uploader attached later was never opened: its store's `open` never ran (no folder
+  made, no record store reached), its expired uploads were never swept, and a route of
+  `as: 'bucket'` answered `leyyo.file.chunked.not-open`. Now `chunkedUploaders` opens it as it is
+  attached, the same way (`startLate` at verify; `a chunked uploader attached after the start
+failed to open` in the log afterwards; the drain waits for an open still running before it stops
+  the sweeps) (file-t280).
+  - A chunk store has no hook of its own: only its uploader opens it (`ChunkedUploader.open`), so
+    a store attached late is opened with the uploader that names it, which is attached after it.
+    A store attached after an uploader that names it cannot happen silently: the start refuses
+    the uploader (`leyyo.file.chunked.store-unknown`), or made the memory `main` for it, and the
+    late `main` is then `leyyo.file.chunked.store-name-taken`.
+  - The memory check (`prd.12`) was handled already and is unchanged: `ChunkedUploader.store`
+    checks a memory store whenever the uploader reaches for it (`chunkStores.checkMemory`,
+    file-t271), so a memory store that came late is refused at the late open, or at the first
+    call of an uploader that never opened.
+- **`DirectUploadHost`** (`@leyyo/file-direct`, ready) opens nothing: it checks the routes of
+  `@DirectUpload` (the bucket signs links, the hook is attached). A hook or a bucket missing at
+  that moment stops the start, so neither can come late; nothing changed.
+
+Kept as limits: a class with `@ChunkedUpload` or `@DirectUpload` loaded while the application
+runs gets no start check (the checks are the decorated classes of the start); a `FileHookSetup`
+made after the start and left without `.attach()` is never attached (the start attaches what was
+left, once); a call that uses an uploader in the same turn as its late attach does not wait for
+the opening (`leyyo.file.chunked.not-open` for its target or hook).
 
 ### Uploads
 

@@ -1,4 +1,4 @@
-import { Injectable, OnDrain, OnReady, type HookCall } from '@leyyo/core';
+import { Injectable, OnDrain, OnReady, OnVerify, type HookCall } from '@leyyo/core';
 import { HttpServerHost } from '@leyyo/server';
 import { chunkedUploaders } from './chunked-uploader.ts';
 import { uploadFlow } from './upload-flow.ts';
@@ -7,7 +7,9 @@ import { uploadFlow } from './upload-flow.ts';
  * Puts the chunked uploaders into the lifecycle: when the application gets ready it checks the
  * setups and the routes of `@ChunkedUpload`, opens the stores and starts the sweeps of expired
  * uploads; when it drains, after the HTTP server closed, it waits for the chunks being written and
- * stops the sweeps.
+ * stops the sweeps. An uploader attached after `start` ran (inside a ready hook that runs after it,
+ * or while the application runs) is opened as it is attached, the same way; the routes of
+ * `@ChunkedUpload` are the decorated classes of the start, so a class loaded later gets no check.
  */
 @Injectable()
 export class ChunkedUploadHost {
@@ -15,6 +17,15 @@ export class ChunkedUploadHost {
   @OnReady()
   async start(): Promise<void> {
     await chunkedUploaders.start();
+  }
+
+  /**
+   * Waits for the uploaders attached after `start`, whose open began as they were attached: one
+   * that cannot open stops the start here, as in `start`.
+   */
+  @OnVerify()
+  async startLate(): Promise<void> {
+    await chunkedUploaders.startLate();
   }
 
   /**

@@ -1,4 +1,10 @@
-import { DeveloperError, testResets } from '@leyyo/core';
+import {
+  type AttachWatch,
+  createAttachWatch,
+  DeveloperError,
+  logger,
+  testResets,
+} from '@leyyo/core';
 import type { FileHook, FileHookSetup } from './file-hook.ts';
 
 /** The default name of a file hook (`FILE_HOOK_DEFAULT_NAME`). */
@@ -9,6 +15,8 @@ const DEFAULT_NAME = 'main';
  * `@leyyo/file` (`@leyyo/entity`) finds the hooks when the application has them.
  */
 export const FILE_HOOKS_KEY = '@leyyo/file/hooks';
+
+const log = logger.named('leyyo.file.FileHooks');
 
 /** The file hooks of the process, by name. */
 export interface FileHookPool {
@@ -23,10 +31,23 @@ export interface FileHookPool {
   list(): FileHook[];
   /**
    * Attaches the setups left without `.attach()`, in the order they were made, then opens every
-   * hook; done by the lifecycle (`FileHookHost`), by a test itself.
+   * hook; done by the lifecycle (`FileHookHost`), by a test itself. From here until `stop`, a hook
+   * attached later is opened as it is attached (record-39).
    */
   start(): Promise<void>;
-  /** Closes every hook; a failed close is thrown after the others closed. */
+  /**
+   * Waits for the hooks attached since `start` (inside a hook of the lifecycle that runs after the
+   * host's), whose open began as they were attached; `FileHookHost` calls it once every ready hook
+   * ran, so a hook that cannot open stops the start there, as in `start`. A hook attached after it
+   * (while the application runs) is opened at once too; its failure is logged as an error and
+   * never thrown into the caller of `attach()`.
+   * @throws {unknown} what the open of such a hook threw.
+   */
+  startLate(): Promise<void>;
+  /**
+   * Closes every hook, after the opens still running ended; a failed close is thrown after the
+   * others closed. A hook attached from here on waits for the next start.
+   */
   stop(): Promise<void>;
   /** Only for tests: forgets every hook and setup, without closing them. */
   $testReset(): void;
@@ -52,6 +73,10 @@ class FileHookPoolImpl implements FileHookPool {
   private readonly _hooks = new Map<string, FileHook>();
   private readonly _setups: FileHookSetup[] = [];
   private _view: FileHookPoolLeyyo | undefined;
+  /** Between `start` and `stop`: a hook attached meanwhile is opened as it is attached. */
+  private _isOpening = false;
+  /** The opens of the hooks attached since `start` (`createAttachWatch` of `@leyyo/core`). */
+  private readonly _watch: AttachWatch<FileHook> = createAttachWatch<FileHook>();
 
   get $leyyo(): FileHookPoolLeyyo {
     this._view ??= {
@@ -89,12 +114,24 @@ class FileHookPoolImpl implements FileHookPool {
     for (const setup of this._setups.filter((s) => !s.isAttached)) {
       setup.attach();
     }
-    for (const hook of this._hooks.values()) {
+    // The list of this start: what is attached from here on opens by itself (`_openLate`).
+    const hooks = [...this._hooks.values()];
+    this._watch.begin();
+    this._isOpening = true;
+    for (const hook of hooks) {
       await hook.open();
     }
   }
 
+  async startLate(): Promise<void> {
+    await this._watch.settle();
+  }
+
   async stop(): Promise<void> {
+    this._isOpening = false;
+    // An open still running ends first, so no hook is closed in the middle of its open.
+    await this._watch.pending();
+    this._watch.unwatch();
     const failures: unknown[] = [];
     for (const hook of this._hooks.values()) {
       try {
@@ -111,6 +148,20 @@ class FileHookPoolImpl implements FileHookPool {
   $testReset(): void {
     this._hooks.clear();
     this._setups.length = 0;
+    this._isOpening = false;
+    this._watch.$testReset();
+  }
+
+  /**
+   * Opens a hook attached after `start`. `startLate` waits for it during the start; after it a
+   * failure is logged as an error, never thrown into the caller of `attach()`.
+   */
+  private _openLate(hook: FileHook): void {
+    // Begun before `attach()` returns; what `open` throws at once rejects it like a failed open.
+    const opening = (async (): Promise<void> => hook.open())();
+    this._watch.late(opening, (e) => {
+      log.error('a file hook attached after the start failed to open', e, { hook: hook.name });
+    });
   }
 
   private _add(hook: FileHook): void {
@@ -126,6 +177,9 @@ class FileHookPoolImpl implements FileHookPool {
       );
     }
     this._hooks.set(hook.name, hook);
+    if (this._isOpening) {
+      this._openLate(hook);
+    }
   }
 }
 

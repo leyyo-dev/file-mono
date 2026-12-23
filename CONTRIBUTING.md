@@ -29,7 +29,10 @@ nothing a CI runs needs it.
 - The downloads need `@leyyo/server` 2.0.42 (bytes answered as a stream: a route with its own
   media type returning an async iterable) and `@leyyo/core` 2.0.108 (the `Uint8Array` items of an
   `answers-result` route passed through); the direct uploads need `@leyyo/bucket` 2.0.21
-  (`contentLengthBytes`, `canBindSize`).
+  (`contentLengthBytes`, `canBindSize`). The native parts of `@leyyo/file-chunked` need
+  `@leyyo/bucket` 2.0.50 (`putPart` keeps no reference to its bytes, so a part buffer is reused);
+  `@leyyo/file` and `@leyyo/file-chunked` need `@leyyo/core` 2.0.269 (`createAttachWatch`: what
+  is attached after their host's hook is opened as it is attached).
 - `@leyyo/entity` (leyyo/entity-mono) never imports `@leyyo/file`: it finds `fileHooks` on
   `globalThis` (`Symbol.for('@leyyo/file/hooks')`, `FILE_HOOKS_KEY`) and calls a hook by its shape,
   so the key and the shape of `lookups`, `claim` and `release` change together in both repositories.
