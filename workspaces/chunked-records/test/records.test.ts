@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, test } from 'vitest';
+import { beforeAll, beforeEach, describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { config } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
@@ -80,7 +80,7 @@ describe('the records chunk store', () => {
     assert.equal(store.chunkRecords.table, 'leyyo_file_upload_chunks');
     assert.equal(store.partRecords.table, 'leyyo_file_upload_parts');
     assert.deepEqual(await store.planSchema(), [
-      'collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs, id), index ix_leyyo_file_uploads_ttl (keptUntilMs)',
+      'collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs), index ix_leyyo_file_uploads_ttl (keptUntilMs)',
       'collection leyyo_file_upload_chunks, index ix_leyyo_file_upload_chunks_upload (uploadId, startBytes)',
       'collection leyyo_file_upload_parts, index ix_leyyo_file_upload_parts_upload (uploadId, partNumber)',
     ]);
@@ -97,6 +97,76 @@ describe('the records chunk store', () => {
     testMatch.like(await testTool.rejectionOf(recordsChunkStore({ store: 'nowhere' }).open()), {
       code: 'leyyo.record.store.not-found',
     });
+  });
+
+  /** A completing upload of no bytes that expired at `expiresAtMs`, its claim live until `untilMs`. */
+  const completing = async (
+    store: RecordsChunkStore,
+    expiresAtMs: number,
+    untilMs: number,
+  ): Promise<string> => {
+    const upload = recordOf(1_000_000, 0, { expiresAtMs });
+    await store.create(upload);
+    assert.equal(await store.claim(upload.id, expiresAtMs - 10, untilMs, 'pod-a'), true);
+    return upload.id;
+  };
+
+  test('[file-t265] a completion another pod finishes between two pages of expired hides no abandoned upload behind it', async () => {
+    const store = await opened(await memoryRecordStore());
+    const now = 2_000_000;
+    // By expiry: two live claims, an abandoned completion, two live claims.
+    const first = await completing(store, 1_000_001, now + 1000);
+    await completing(store, 1_000_002, now + 1000);
+    const abandoned = await completing(store, 1_000_003, now - 1);
+    await completing(store, 1_000_004, now + 1000);
+    await completing(store, 1_000_005, now + 1000);
+    const find = store.uploadRecords.find.bind(store.uploadRecords);
+    let reads = 0;
+    const spy = vi.spyOn(store.uploadRecords, 'find').mockImplementation(async (query) => {
+      const page = await find(query);
+      reads++;
+      // After the first page of the completing ones (the read before it is the uploading ones).
+      if (reads === 2) {
+        await store.settleCompletion(first, 'pod-a', { kind: 'finish', expiresAtMs: now + 5000 });
+      }
+      return page;
+    });
+    try {
+      assert.deepEqual(await store.expired(now, 2), [abandoned]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('[file-t266] abandoned completions behind more live claims of one expiry than one read takes are still listed, each once', async () => {
+    const store = await opened(await memoryRecordStore());
+    const now = 2_000_000;
+    for (let index = 0; index < 1100; index++) {
+      await completing(store, 1_000_001, now + 1000);
+    }
+    const abandoned = [
+      await completing(store, 1_000_001, now - 1),
+      await completing(store, 1_000_002, now - 1),
+    ];
+    const limits: (readonly [number, number])[] = [];
+    const find = store.uploadRecords.find.bind(store.uploadRecords);
+    const spy = vi.spyOn(store.uploadRecords, 'find').mockImplementation((query) => {
+      limits.push([query.limit, query.offset ?? 0]);
+      return find(query);
+    });
+    try {
+      assert.deepEqual([...(await store.expired(now, 400))].sort(), [...abandoned].sort());
+    } finally {
+      spy.mockRestore();
+    }
+    // The uploading ones, then the completing ones: the page grows by the uploads of the last
+    // expiry, up to the layer's biggest read, then steps inside that expiry.
+    assert.deepEqual(limits, [
+      [400, 0],
+      [400, 0],
+      [800, 0],
+      [1000, 200],
+    ]);
   });
 
   test("[file-t161] a done upload answers repeats until its keep time by the store's clock, then reads as missing and the sweep purges it with the record layer's expire", async () => {

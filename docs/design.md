@@ -171,10 +171,31 @@ repository's own.
   `OFFSET ... FETCH` (stable pages need an `ORDER BY` that is unique), and on SQL Server 2025 four
   uploads expiring at once came as pages that repeated one and left one out, so an abandoned
   upload was never swept (file-t208 on ly-mssql; the other five servers happened to keep one
-  order). The index `expiry` is now `(state, expiresAtMs, id)` and the pages are ordered by the
-  expiry, then the id. The record layer's `find` does not break ties itself (`claimDue` does, by
-  the key); until it does, a paged `find` of this store orders on something unique. No migration
-  of the two-field index is written: nothing is published yet.
+  order). For some hours of 2026-12-23 the index `expiry` was `(state, expiresAtMs, id)` and the
+  pages were ordered by the expiry, then the id. Since the same day the record layer ends the
+  order of every ordered page with the record key (`@leyyo/record` 0.1.15), in the statement and
+  in the keys of its indexes, so the store's own term is gone again: the index is `(state,
+expiresAtMs)` and the order the expiry alone (record-60, 2026-12-23; decided by proposal, by the
+  session that works the todo, not by the user yet). On PostgreSQL 16 the first page reads the
+  index in its order, without a sort (`EXPLAIN`, 3000 uploads). A database made in those hours
+  keeps its three-field index: `ensure` and `start` never drop or change an index that exists,
+  and on PostgreSQL the start said nothing about it (no `leyyo.record.changed.index`; checked on
+  ly-postgres, the other servers not). `expired` answers the same on it; the pages past the first
+  sort, as the id stands between the expiry and the key. Dropping the index and running
+  `leyyo run core.schema` makes the two-field one; no migration is written, nothing is published.
+- **The expired pages go on after the last expiry read, not at an offset** (record-60,
+  2026-12-23; decided by proposal, by the session that works the todo, not by the user yet).
+  `expired` passes the live completion claims a page at a time. With an offset of the whole set,
+  a completion another pod finished meanwhile pulled every later upload forward by one, and an
+  abandoned one behind it was left out until the next sweep (file-t265). The record layer takes
+  no condition on the record key, so the exact keyset "(expiry > x) OR (expiry = x AND key > k)"
+  cannot be written; the next page asks `expiresAtMs >= last`, the uploads of the last expiry are
+  read again and dropped by their keys, and the page grows by their count. Past the layer's
+  biggest read (`RECORD_MAX_LIMIT`, 1000) the rest of one expiry is stepped over by an offset
+  inside that expiry (file-t266): only there, with more completing uploads of one millisecond
+  than a read takes and one of them leaving meanwhile, an upload may still wait for the next
+  sweep. `_linksOf` keeps its offset pages without an order (MySQL's sort memory, above) and its
+  check against the count.
 - **One clock.** `ChunkStore.now()` (optional, `@leyyo/file-chunked` 0.2.7) gives the store's
   clock; `uploader.now()` reads it for every expiry, completion claim, keep time and sweep
   (file-t163). Before, each pod used its own clock.

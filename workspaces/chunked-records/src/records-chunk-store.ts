@@ -421,39 +421,63 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
   /**
    * The uploads still `uploading` or `completing` whose expiry is at or before `nowMs`, on the
    * index `expiry`; the `done` ones go by `purge`, without the uploader. The pages are ordered by
-   * the expiry and then the id: an order that is not unique gives a page with `offset` no fixed
-   * rows (SQL Server's `OFFSET ... FETCH` repeated one upload and left another out among uploads
-   * expiring at once, file-t208 on ly-mssql, 2026-12-23).
+   * the expiry; the record layer ends that order with the record key, so uploads that expire at
+   * once keep one place (file-t208).
+   *
+   * A completing upload counts once its claim ran out (`canRemoveUpload`, as `removeInactive`
+   * checks); the claim is no index field, so the claimed ones are read and passed, a page at a
+   * time. A page goes on after the last expiry read (`expiresAtMs >= last`), never at an offset of
+   * the whole set: an upload another pod finishes meanwhile pulls no later one past the loop. The
+   * layer takes no condition on the key, so the uploads of the last expiry are read again and
+   * dropped by their keys, and the page grows by their count; past the layer's biggest read
+   * (`RECORD_MAX_LIMIT`) the rest of them is stepped over by an offset inside that one expiry,
+   * where alone an upload leaving meanwhile may still hide another until the next sweep.
    */
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
     const size = Math.min(Math.max(1, limit), RECORD_MAX_LIMIT);
-    const query = (state: string, offset: number) =>
+    const query = (state: string, after?: number, count = size, offset = 0) =>
       this.uploadRecords.find({
         where: [
           { path: 'state', op: 'eq', values: [state] },
           { path: 'expiresAtMs', op: 'lte', values: [nowMs] },
+          ...(after === undefined
+            ? []
+            : [{ path: 'expiresAtMs', op: 'gte' as const, values: [after] }]),
         ],
-        orderBy: [
-          { path: 'expiresAtMs', direction: 'asc' },
-          { path: 'id', direction: 'asc' },
-        ],
-        limit: size,
-        offset,
+        orderBy: [{ path: 'expiresAtMs', direction: 'asc' }],
+        limit: count,
+        ...(offset === 0 ? {} : { offset }),
       });
-    const found = [...(await query('uploading', 0))];
-    // A completing upload counts once its claim ran out (`canRemoveUpload`, as `removeInactive`
-    // checks); the claim is no index field, so the claimed ones are skipped page by page.
+    const found = [...(await query('uploading'))];
+    const keys = new Set<string>();
     let removable = 0;
-    for (let offset = 0; removable < size; offset += size) {
-      const page = await query('completing', offset);
+    let last: number | undefined;
+    // How many of the uploads read hold the last expiry: the next page starts with them.
+    let ties = 0;
+    while (removable < size) {
+      const count = Math.min(size + ties, RECORD_MAX_LIMIT);
+      const page = await query('completing', last, count, size + ties - count);
+      const before = keys.size;
       for (const r of page) {
+        if (keys.has(r.key)) {
+          continue;
+        }
+        keys.add(r.key);
+        const expiry = Number(r.value['expiresAtMs']);
+        ties = expiry === last ? ties + 1 : 1;
+        last = expiry;
         if (removable < size && canRemoveUpload(uploadValue.recordOf(r.value), nowMs, true)) {
           found.push(r);
           removable++;
         }
       }
-      if (page.length < size) {
+      if (page.length < count) {
         break;
+      }
+      if (keys.size === before) {
+        // A full page of uploads read before (their expiry was raised meanwhile): the next page
+        // reads past them, so the loop always ends.
+        ties += size;
       }
     }
     return found

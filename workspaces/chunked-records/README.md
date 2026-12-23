@@ -78,11 +78,11 @@ The collections come from the schema, not from the code above: see [Schema](#sch
 The namespace `file` of the record layer; the prefix is `RECORD_TABLE_PREFIX` of
 `@leyyo/record`, `leyyo_` by default.
 
-| Collection                 | Key                                      | Indexes                                                                                          |
-| -------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `leyyo_file_uploads`       | the upload id                            | `caller` (callerKey, state, expiresAtMs); `expiry` (state, expiresAtMs, id); `ttl` (keptUntilMs) |
-| `leyyo_file_upload_chunks` | `{upload id}.{start, 16 digits}.{nonce}` | `upload` (uploadId, startBytes)                                                                  |
-| `leyyo_file_upload_parts`  | `{upload id}.{part number, 5 digits}`    | `upload` (uploadId, partNumber)                                                                  |
+| Collection                 | Key                                      | Indexes                                                                                      |
+| -------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `leyyo_file_uploads`       | the upload id                            | `caller` (callerKey, state, expiresAtMs); `expiry` (state, expiresAtMs); `ttl` (keptUntilMs) |
+| `leyyo_file_upload_chunks` | `{upload id}.{start, 16 digits}.{nonce}` | `upload` (uploadId, startBytes)                                                              |
+| `leyyo_file_upload_parts`  | `{upload id}.{part number, 5 digits}`    | `upload` (uploadId, partNumber)                                                              |
 
 An upload is the `ChunkedUploadRecord` with its metadata, its kept answer and its multipart upload
 as JSON text (a metadata name the client chose never becomes a field name of the store, file-t168), plus
@@ -90,23 +90,23 @@ as JSON text (a metadata name the client chose never becomes a field name of the
 is `{ uploadId, startBytes, sizeBytes, nonce, prevNonce, data }` with its bytes as base64; a kept
 part is `{ uploadId, partNumber, etag, sizeBytes, endBytes }`.
 
-| `ChunkStore`               | On the records                                                                                                                                                                                                             |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `open()`                   | `start()` of the three collections: finds the record store; checks its clock and `expire`; makes the collections in development and test and checks that they exist; with `shouldCreateCollections`, `applySchema()` first |
-| `create`                   | `insertIfAbsent` of the upload id                                                                                                                                                                                          |
-| `find`                     | `get` of the upload id (a `done` upload past its keep time reads as missing)                                                                                                                                               |
-| `countActive`              | a count on the index `caller`: `uploading`, not expired                                                                                                                                                                    |
-| `append`                   | a chunk record under a key of its own, then an `update` of the upload at the revision read (offset, expiry, last chunk); a loser of the race removes its chunk and gets `false`                                            |
-| `claim`                    | an `update` at the revision read: `uploading`, or `completing` with a claim that ran out, becomes `completing` until the given time; a loser gets `false`                                                                  |
-| `renewClaim`               | an `update` at the revision read while the same claim is recorded: the claim moves on; `false` when it is lost                                                                                                             |
-| `release`, `markAssembled` | an `update` at the revision read, read again after a write between (five times)                                                                                                                                            |
-| `finish`                   | `done` with `keptUntilMs`, the answer kept; then its chunks and parts go                                                                                                                                                   |
-| `chunks`                   | the links of the chunks (without the bytes), followed back from `lastNonce`, then each chunk by its key, one at a time                                                                                                     |
-| `keepPart`, `parts`        | an insert or an `update` at the revision read of the part; the chunks it covers go; the parts on the index `upload`                                                                                                        |
-| `remove`                   | the chunks, the parts, then the upload at the revision read                                                                                                                                                                |
-| `expired`                  | pages on the index `expiry`, ordered by the expiry and then the id (a unique order, so no page repeats or skips an upload): the `uploading` and `completing` uploads whose expiry passed                                   |
-| `now()`                    | `now()` of the record layer: the store's clock                                                                                                                                                                             |
-| `purge()`                  | `expire()` of the record layer on `keptUntilMs`: the `done` uploads past their keep time                                                                                                                                   |
+| `ChunkStore`               | On the records                                                                                                                                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open()`                   | `start()` of the three collections: finds the record store; checks its clock and `expire`; makes the collections in development and test and checks that they exist; with `shouldCreateCollections`, `applySchema()` first            |
+| `create`                   | `insertIfAbsent` of the upload id                                                                                                                                                                                                     |
+| `find`                     | `get` of the upload id (a `done` upload past its keep time reads as missing)                                                                                                                                                          |
+| `countActive`              | a count on the index `caller`: `uploading`, not expired                                                                                                                                                                               |
+| `append`                   | a chunk record under a key of its own, then an `update` of the upload at the revision read (offset, expiry, last chunk); a loser of the race removes its chunk and gets `false`                                                       |
+| `claim`                    | an `update` at the revision read: `uploading`, or `completing` with a claim that ran out, becomes `completing` until the given time; a loser gets `false`                                                                             |
+| `renewClaim`               | an `update` at the revision read while the same claim is recorded: the claim moves on; `false` when it is lost                                                                                                                        |
+| `release`, `markAssembled` | an `update` at the revision read, read again after a write between (five times)                                                                                                                                                       |
+| `finish`                   | `done` with `keptUntilMs`, the answer kept; then its chunks and parts go                                                                                                                                                              |
+| `chunks`                   | the links of the chunks (without the bytes), followed back from `lastNonce`, then each chunk by its key, one at a time                                                                                                                |
+| `keepPart`, `parts`        | an insert or an `update` at the revision read of the part; the chunks it covers go; the parts on the index `upload`                                                                                                                   |
+| `remove`                   | the chunks, the parts, then the upload at the revision read                                                                                                                                                                           |
+| `expired`                  | pages on the index `expiry`, ordered by the expiry (the record layer ends the order with the key), each after the last expiry read, never by an offset of the whole set: the `uploading` and `completing` uploads whose expiry passed |
+| `now()`                    | `now()` of the record layer: the store's clock                                                                                                                                                                                        |
+| `purge()`                  | `expire()` of the record layer on `keptUntilMs`: the `done` uploads past their keep time                                                                                                                                              |
 
 ## How it works
 
@@ -176,7 +176,7 @@ may fail on the catalog while the first runs, so a failed `ensure` runs again (t
 and finds the objects made (file-t162). `store.planSchema()` lists what it makes:
 
 ```text
-collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs, id), index ix_leyyo_file_uploads_ttl (keptUntilMs)
+collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs), index ix_leyyo_file_uploads_ttl (keptUntilMs)
 collection leyyo_file_upload_chunks, index ix_leyyo_file_upload_chunks_upload (uploadId, startBytes)
 collection leyyo_file_upload_parts, index ix_leyyo_file_upload_parts_upload (uploadId, partNumber)
 ```

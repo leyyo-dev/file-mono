@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.14 (2026-12-23)
+
+loops over a set that changes page by the order value and the keys seen, not by offset (record-60)
+
 ## 2.0.13 (2026-12-23)
 
 real-server fixes: expired uploads page by a unique order; a completion of a gone multipart upload on Ceph is not-found (file-259, bucket-330)
