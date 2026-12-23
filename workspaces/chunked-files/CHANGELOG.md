@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 (2026-12-23)
+
+tests: the suite passes against the built packages (test:dist); internals read from the source only
+
 ## 0.1.6 (2026-12-13)
 
 Cut the parts a chunk cut mid-body filled at once (file-250)

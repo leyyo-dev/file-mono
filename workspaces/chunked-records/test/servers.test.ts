@@ -13,7 +13,7 @@ import { OracleRecordStore } from '@leyyo/record-oracle';
 import { PostgresRecordStore } from '@leyyo/record-postgres';
 import { ChunkedUploader, type ChunkedUploaderOptions } from '@leyyo/file-chunked';
 import { ChunkedRecords, type RecordsChunkStore } from '@leyyo/file-chunked-records';
-import { recordsChunkStore } from '../src/records-chunk-store.ts';
+import { recordsStoreOf } from './records-store.ts';
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import type { SqlServerOptions } from '@leyyo/sql';
 import { SqlMssql } from '@leyyo/sql-mssql';
@@ -63,7 +63,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
     // Two pods that open at once on a new place, both creating the collections and indexes.
     schemaRace = await Promise.allSettled(
       [1, 2].map((): Promise<void> =>
-        recordsChunkStore({ store: entityName(), shouldCreateCollections: true }).open(),
+        recordsStoreOf({ store: entityName(), shouldCreateCollections: true }).open(),
       ),
     );
   }, SERVER_MS);
@@ -78,7 +78,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
   }, SERVER_MS);
 
   const opened = async (): Promise<RecordsChunkStore> => {
-    const store = recordsChunkStore({ store: entityName() });
+    const store = recordsStoreOf({ store: entityName() });
     await store.open();
     return store;
   };
@@ -86,7 +86,7 @@ function serverSuite(name: string, create: (place: string) => Promise<ServerTarg
 
   describe(`records on ${name}`, () => {
     chunkStoreSuite(`records store on ${name}`, {
-      store: () => Promise.resolve(recordsChunkStore({ store: entityName() })),
+      store: () => Promise.resolve(recordsStoreOf({ store: entityName() })),
     });
     sharedStoreScenarios(name, async () => [await opened(), await opened()]);
     // Last: the suite resets the config when it ends.

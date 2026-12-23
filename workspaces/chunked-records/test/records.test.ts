@@ -11,7 +11,7 @@ import {
   type RecordsChunkStore,
   type RecordsChunkStoreOptions,
 } from '@leyyo/file-chunked-records';
-import { recordsChunkStore } from '../src/records-chunk-store.ts';
+import { recordsStoreOf } from './records-store.ts';
 import { chunkStoreSuite } from '@leyyo/file-testing';
 import { recordOf, schemaRaceTest, sharedStoreScenarios, textOf, writeOf } from './scenarios.ts';
 
@@ -31,7 +31,7 @@ async function opened(
   entity: RecordStore,
   options: RecordsChunkStoreOptions = {},
 ): Promise<RecordsChunkStore> {
-  const store = recordsChunkStore({
+  const store = recordsStoreOf({
     store: entity.name,
     shouldCreateCollections: true,
     ...options,
@@ -53,7 +53,7 @@ beforeEach(() => {
 
 chunkStoreSuite('records store on memory', {
   store: async () =>
-    recordsChunkStore({ store: (await memoryRecordStore()).name, shouldCreateCollections: true }),
+    recordsStoreOf({ store: (await memoryRecordStore()).name, shouldCreateCollections: true }),
 });
 
 sharedStoreScenarios('memory', async () => {
@@ -65,7 +65,7 @@ schemaRaceTest('memory', async () => {
   const name = (await memoryRecordStore()).name;
   return Promise.allSettled(
     [1, 2].map((): Promise<void> =>
-      recordsChunkStore({ store: name, shouldCreateCollections: true }).open(),
+      recordsStoreOf({ store: name, shouldCreateCollections: true }).open(),
     ),
   );
 });
@@ -87,14 +87,14 @@ describe('the records chunk store', () => {
     // 16 MiB of the memory store, less 4 KiB, as base64, in whole KiB.
     assert.equal(store.maxChunkBytes, 12_579_840);
     assert.equal(
-      recordsChunkStore({ store: entity.name, maxChunkBytes: 65_536 }).maxChunkBytes,
+      recordsStoreOf({ store: entity.name, maxChunkBytes: 65_536 }).maxChunkBytes,
       65_536,
     );
     assert.equal(
-      testTool.codeOf(() => recordsChunkStore({ maxChunkBytes: 0 })),
+      testTool.codeOf(() => recordsStoreOf({ maxChunkBytes: 0 })),
       'leyyo.file.chunked.records.invalid-chunk-size',
     );
-    testMatch.like(await testTool.rejectionOf(recordsChunkStore({ store: 'nowhere' }).open()), {
+    testMatch.like(await testTool.rejectionOf(recordsStoreOf({ store: 'nowhere' }).open()), {
       code: 'leyyo.record.store.not-found',
     });
   });

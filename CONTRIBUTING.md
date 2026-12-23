@@ -63,6 +63,16 @@ from leyyo/bucket-mono, where they were made.
   in `docs/real-runs.json`. Never record with a filter (`-t`, one file), never write a line by
   hand.
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
+- `npm run test:dist` runs the tests on the built packages (after `npm run build`);
+  `LEYYO_TEST_MODE` is `dist` then, `source` otherwise (`vitest.shared.ts`). What a package exports
+  is imported by its name, never from `../src/...`; a test reaches an internal through the public
+  API where it can (the files and records chunk stores through `ChunkedFiles` and `ChunkedRecords`:
+  `filesStoreOf`, `recordsStoreOf` of their `test/` folders). A test that needs an internal module
+  itself (the assembler, the part cutter, the tus headers of `@leyyo/file-chunked`) is a test of
+  the sources only: it is skipped under `dist` (`test.skipIf(IS_DIST)` /
+  `describe.skipIf(IS_DIST)`) and loads the module with `await import(...)` in a `beforeAll` or in
+  the test, never with a static import, which would register the package's classes a second time
+  beside the built copy (`FQN "…" is already used`) (2026-12-23).
 
 ## Before committing
 

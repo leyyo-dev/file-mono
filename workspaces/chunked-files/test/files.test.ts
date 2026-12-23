@@ -21,10 +21,8 @@ import {
 import { chunkStoreSuite, chunkedUploadSuite } from '@leyyo/file-testing';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
-// Relative: the package resolves by its name once the lock file has it (npm install).
-import { ChunkedFiles } from '../src/chunked-files.ts';
-import { filesChunkStore } from '../src/files-chunk-store.ts';
-import type { FilesChunkStore } from '../src/types.ts';
+import { ChunkedFiles, type FilesChunkStore } from '@leyyo/file-chunked-files';
+import { filesStoreOf } from './files-store.ts';
 
 const roots: string[] = [];
 
@@ -80,7 +78,7 @@ const readAll = async (store: FilesChunkStore, id: string): Promise<Buffer> => {
 
 /** An opened store on `root`. */
 const opened = async (root: string): Promise<FilesChunkStore> => {
-  const store = filesChunkStore('main', { folder: root });
+  const store = filesStoreOf({ folder: root });
   await store.open();
   return store;
 };
@@ -109,7 +107,7 @@ const uploaderOn =
   };
 
 chunkStoreSuite('files store', {
-  store: async () => filesChunkStore('main', { folder: await folder() }),
+  store: async () => filesStoreOf({ folder: await folder() }),
 });
 
 // The files go to temp files (no bucket).
@@ -394,7 +392,7 @@ describe('the chunk store on the file system', () => {
     assert.deepEqual(await readdir(root), ['videos']);
     config.$testReset();
     config.load({ sources: [testTool.source({})] });
-    const none = filesChunkStore('none', {});
+    const none = filesStoreOf({});
     assert.equal(
       keyOf(await testTool.rejectionOf(none.open())),
       'leyyo.file.chunked.files.no-folder',

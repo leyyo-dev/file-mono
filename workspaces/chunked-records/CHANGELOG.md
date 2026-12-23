@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.17 (2026-12-23)
+
+tests: the suite passes against the built packages (test:dist); internals read from the source only
+
 ## 2.0.16 (2026-12-23)
 
 chunk links read in ordered pages by after for every upload (record-60)
