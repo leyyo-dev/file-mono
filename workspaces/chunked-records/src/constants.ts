@@ -24,10 +24,13 @@ export const CHUNK_OVERHEAD_BYTES = 4096;
 /** The TTL field of an upload: set when it is `done`, so the record goes after its keep time. */
 export const KEPT_PATH = 'keptUntilMs';
 
-/** The indexes of the uploads: the active uploads of a caller, the expired ones. */
+/**
+ * The indexes of the uploads: the active uploads of a caller, the expired ones. `expiry` ends with
+ * the id, so the pages of `expired` have one order also among uploads that expire at once.
+ */
 export const UPLOAD_INDEXES = [
   { name: 'caller', fields: ['callerKey', 'state', 'expiresAtMs'] },
-  { name: 'expiry', fields: ['state', 'expiresAtMs'] },
+  { name: 'expiry', fields: ['state', 'expiresAtMs', 'id'] },
 ] as const;
 
 /** The index of the chunks: by their upload, in order. */

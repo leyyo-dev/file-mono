@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.13 (2026-12-23)
+
+real-server fixes: expired uploads page by a unique order; a completion of a gone multipart upload on Ceph is not-found (file-259, bucket-330)
+
 ## 2.0.12 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

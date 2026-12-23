@@ -420,7 +420,10 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 
   /**
    * The uploads still `uploading` or `completing` whose expiry is at or before `nowMs`, on the
-   * index `expiry`; the `done` ones go by `purge`, without the uploader.
+   * index `expiry`; the `done` ones go by `purge`, without the uploader. The pages are ordered by
+   * the expiry and then the id: an order that is not unique gives a page with `offset` no fixed
+   * rows (SQL Server's `OFFSET ... FETCH` repeated one upload and left another out among uploads
+   * expiring at once, file-t208 on ly-mssql, 2026-12-23).
    */
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
     const size = Math.min(Math.max(1, limit), RECORD_MAX_LIMIT);
@@ -430,7 +433,10 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
           { path: 'state', op: 'eq', values: [state] },
           { path: 'expiresAtMs', op: 'lte', values: [nowMs] },
         ],
-        orderBy: [{ path: 'expiresAtMs', direction: 'asc' }],
+        orderBy: [
+          { path: 'expiresAtMs', direction: 'asc' },
+          { path: 'id', direction: 'asc' },
+        ],
         limit: size,
         offset,
       });

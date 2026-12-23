@@ -165,6 +165,16 @@ repository's own.
   more than a `DELETE` (the multipart upload in the target bucket given up, the `expired` event,
   its chunks in another collection). So the sweep keeps listing it on the index `expiry` and
   removing it with its chunks and parts (file-t14, file-t142, file-t160).
+- **The expired pages have one order (todo file-259, 2026-12-23).** `expired` skips the live
+  completion claims page by page (`find` with `offset`), and its order was the expiry alone. Rows
+  that tie in the `ORDER BY` have no fixed place between two queries: SQL Server says so for
+  `OFFSET ... FETCH` (stable pages need an `ORDER BY` that is unique), and on SQL Server 2025 four
+  uploads expiring at once came as pages that repeated one and left one out, so an abandoned
+  upload was never swept (file-t208 on ly-mssql; the other five servers happened to keep one
+  order). The index `expiry` is now `(state, expiresAtMs, id)` and the pages are ordered by the
+  expiry, then the id. The record layer's `find` does not break ties itself (`claimDue` does, by
+  the key); until it does, a paged `find` of this store orders on something unique. No migration
+  of the two-field index is written: nothing is published yet.
 - **One clock.** `ChunkStore.now()` (optional, `@leyyo/file-chunked` 0.2.7) gives the store's
   clock; `uploader.now()` reads it for every expiry, completion claim, keep time and sweep
   (file-t163). Before, each pod used its own clock.

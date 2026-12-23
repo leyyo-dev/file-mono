@@ -80,7 +80,7 @@ describe('the records chunk store', () => {
     assert.equal(store.chunkRecords.table, 'leyyo_file_upload_chunks');
     assert.equal(store.partRecords.table, 'leyyo_file_upload_parts');
     assert.deepEqual(await store.planSchema(), [
-      'collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs), index ix_leyyo_file_uploads_ttl (keptUntilMs)',
+      'collection leyyo_file_uploads, index ix_leyyo_file_uploads_caller (callerKey, state, expiresAtMs), index ix_leyyo_file_uploads_expiry (state, expiresAtMs, id), index ix_leyyo_file_uploads_ttl (keptUntilMs)',
       'collection leyyo_file_upload_chunks, index ix_leyyo_file_upload_chunks_upload (uploadId, startBytes)',
       'collection leyyo_file_upload_parts, index ix_leyyo_file_upload_parts_upload (uploadId, partNumber)',
     ]);
