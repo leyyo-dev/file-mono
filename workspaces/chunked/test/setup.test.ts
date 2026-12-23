@@ -1,6 +1,6 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, test, onTestFinished, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { backgroundWork, config, DeveloperError, provider } from '@leyyo/core';
+import { backgroundWork, config, DeveloperError, provider, developerWarnings } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BucketMemory } from '@leyyo/bucket/testing';
 import { buckets } from '@leyyo/bucket';
@@ -181,6 +181,71 @@ describe('the sweep of an uploader', () => {
       keyOf(await testTool.rejectionOf(unknown.open())),
       'leyyo.file.chunked.store-unknown',
     );
+  });
+
+  test('[file-t270] an empty reason of the option never hides the variable: the memory chunk store runs and is logged once with the reason of the variable', async () => {
+    config.load({
+      sources: [
+        testTool.source({
+          DEPLOY_ENV: 'production',
+          FILE_CHUNKED_MEMORY_REASON: 'a preview deploy',
+        }),
+      ],
+    });
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+    });
+    chunkStores.attachMemory('demo', { memory: { reason: ' ' } });
+    const uploader = ChunkedUploader.create().store('demo').attach();
+    await chunkedUploaders.start();
+    assert.ok(uploader.isOpen);
+    await chunkedUploaders.stop();
+    assert.deepEqual(
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.file.chunked.memory.exception')
+        .map((c) => c[2]?.['reason']),
+      ['a preview deploy'],
+    );
+  });
+
+  test('[file-t271] an uploader that never opens checks its memory store when it first reaches for it: refused without a reason and nothing kept, logged once with one', async () => {
+    vi.stubEnv('DEPLOY_ENV', 'production');
+    const warned = vi.spyOn(developerWarnings, 'warn');
+    onTestFinished(() => {
+      warned.mockRestore();
+      vi.unstubAllEnvs();
+    });
+    const logged = (): (Record<string, unknown> | undefined)[] =>
+      warned.mock.calls
+        .filter((c) => c[0] === 'leyyo.file.chunked.memory.exception')
+        .map((c) => c[2]);
+    const refused = (uploader: ChunkedUploader): string | undefined =>
+      keyOf(testTool.errorOf(() => uploader.store));
+    chunkStores.attachMemory('early');
+    const early = ChunkedUploader.create('early').store('early').attach();
+    // Before the config stage the variable cannot be read: nothing is decided yet.
+    assert.equal(early.store, chunkStores.get('early'));
+    config.load({ sources: [testTool.source({ DEPLOY_ENV: 'production' })] });
+    assert.equal(refused(early), 'leyyo.file.chunked.memory-refused');
+    const kept = chunkStores.attachMemory('bare');
+    const bare = ChunkedUploader.create('bare').store('bare').attach();
+    assert.equal(refused(bare), 'leyyo.file.chunked.memory-refused');
+    assert.equal(refused(bare), 'leyyo.file.chunked.memory-refused');
+    assert.deepEqual(await kept.expired(Number.MAX_SAFE_INTEGER, 10), [], 'nothing is kept');
+    assert.deepEqual(logged(), []);
+
+    chunkStores.attachMemory('stated', { memory: { reason: 'one pod' } });
+    const stated = ChunkedUploader.create('stated').store('stated').attach();
+    assert.equal(stated.store, chunkStores.get('stated'));
+    assert.equal(stated.store, chunkStores.get('stated'));
+    await stated.open();
+    await stated.close();
+    assert.deepEqual(
+      logged().map((i) => i?.['reason']),
+      ['one pod'],
+    );
+    assert.match(String(logged()[0]?.['hint']), /taken as given and cannot be checked/);
   });
 
   test('[file-t222] a store without a call of the fenced completion (renewClaim) stops the start', async () => {

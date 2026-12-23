@@ -130,11 +130,16 @@ export class ChunkedUploader {
 
   /**
    * Where the sessions and the chunks live: the store of `storeName` in `chunkStores`, a memory
-   * `main` made when none is attached (checked when the uploader opens).
-   * @throws {DeveloperError} `leyyo.file.chunked.store-unknown` for a name never attached.
+   * `main` made when none is attached. A memory store is checked against the environment once,
+   * when the uploader opens or, where it never opens, when it first reaches for its store here.
+   * @throws {DeveloperError} `leyyo.file.chunked.store-unknown` for a name never attached;
+   * `leyyo.file.chunked.memory-refused` for a memory store outside `development` and `test`
+   * without a reason.
    */
   get store(): ChunkStore {
-    return chunkStores.get(this.storeName);
+    const store = chunkStores.get(this.storeName);
+    chunkStores.checkMemory(this.storeName);
+    return store;
   }
 
   /** Whether the uploader has a target bucket (`.target(...)`). */
@@ -250,8 +255,8 @@ export class ChunkedUploader {
     if (this._hookRef !== undefined) {
       this._hook = await this._resolveHook(this._hookRef);
     }
+    // The getter checks a memory store against the environment.
     const store: Partial<ChunkStore> = this.store;
-    chunkStores.checkMemory(this.storeName);
     // The calls of a fenced completion; their answers are checked where they are called
     // (`renewClaim` and `markAssembled` must answer a boolean, never nothing).
     const missing = FENCED_CALLS.filter((call) => typeof store[call] !== 'function');

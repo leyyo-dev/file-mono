@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.28 (2026-12-23)
+
+the memory reason: a blank option no longer hides the variable, and the first use checks a store that no start checked (prd.12)
+
 ## 0.2.27 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

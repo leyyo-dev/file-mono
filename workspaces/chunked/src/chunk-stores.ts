@@ -19,7 +19,7 @@ export interface ChunkStoreAttachOptions {
 export interface ChunkStores {
   /**
    * The store of a name (`main` by default). Without an attached `main`, a memory one is made for
-   * it (`attachMemory`); the uploader that opens on it checks it.
+   * it (`attachMemory`); the uploader that opens on it, or first uses it, checks it.
    * @throws {DeveloperError} `leyyo.file.chunked.store-unknown` for another name never attached.
    */
   get(name?: string): ChunkStore;
@@ -38,14 +38,16 @@ export interface ChunkStores {
   attach(name: string, store: ChunkStore, options?: ChunkStoreAttachOptions): ChunkStore;
   /**
    * Adds a memory store of one process: a developer warning in `development` and `test`,
-   * elsewhere refused when an uploader opens on it unless a reason is given (`memory: { reason }`,
+   * elsewhere refused when an uploader opens on it or first uses it unless a reason is given (`memory: { reason }`,
    * `FILE_CHUNKED_MEMORY_REASON`).
    * @throws {DeveloperError} The errors of `attach`.
    */
   attachMemory(name?: string, options?: ChunkStoreAttachOptions): ChunkStore;
   /**
-   * Checks a memory store against the environment; an uploader calls it when it opens. A store
-   * that is not in memory passes.
+   * Checks a memory store against the environment, once: an uploader calls it when it opens and
+   * whenever it reaches for its store, so an uploader that never opens is checked at its first use.
+   * A store that is not in memory passes, as does one checked before; before the config stage the
+   * variable cannot be read, so the check waits for the next call.
    * @throws {DeveloperError} `leyyo.file.chunked.memory-refused` outside `development` and `test`
    * without a reason.
    */
@@ -59,6 +61,8 @@ interface Attached {
   readonly store: ChunkStore;
   readonly options: ChunkStoreAttachOptions;
   readonly isMemory: boolean;
+  /** Whether a memory store passed the check against the environment: checked, and logged, once. */
+  isChecked: boolean;
 }
 
 /** A kebab-case name. */
@@ -95,16 +99,21 @@ class ChunkStoresImpl implements ChunkStores {
   }
 
   attach(name: string, store: ChunkStore, options: ChunkStoreAttachOptions = {}): ChunkStore {
-    return this._add(name, { store, options, isMemory: false });
+    return this._add(name, { store, options, isMemory: false, isChecked: false });
   }
 
   attachMemory(name = CHUNK_STORE_DEFAULT_NAME, options: ChunkStoreAttachOptions = {}): ChunkStore {
-    return this._add(name, { store: memoryChunkStore(), options, isMemory: true });
+    return this._add(name, {
+      store: memoryChunkStore(),
+      options,
+      isMemory: true,
+      isChecked: false,
+    });
   }
 
   checkMemory(name: string): void {
     const attached = this._stores.get(name);
-    if (attached?.isMemory !== true) {
+    if (attached?.isMemory !== true || attached.isChecked) {
       return;
     }
     const environment = deployment.environment;
@@ -118,10 +127,19 @@ class ChunkStoresImpl implements ChunkStores {
           fix: `Attach a store: ChunkedRecords.create('${name}').configure({ store: 'main' }).attach() of @leyyo/file-chunked-records.`,
         },
       );
+      attached.isChecked = true;
       return;
     }
-    const reason = attached.options.memory?.reason ?? config.get(ChunkedMemoryConfig).reason;
-    if (reason === undefined || reason.trim() === '') {
+    if (!config.isLoaded) {
+      // A use before the config stage: the variable cannot be read yet, so the check waits for the
+      // uploader's open or for its first use of the store after it.
+      return;
+    }
+    // The option first, the variable second; an empty text of one never hides the other.
+    const reason = [attached.options.memory?.reason, config.get(ChunkedMemoryConfig).reason].find(
+      (i) => typeof i === 'string' && i.trim() !== '',
+    );
+    if (reason === undefined) {
       throw new DeveloperError(
         'leyyo.file.chunked.memory-refused',
         `The chunk store "${name}" would keep its uploads in memory in ${environment}`,
@@ -136,8 +154,14 @@ class ChunkStoresImpl implements ChunkStores {
     developerWarnings.warn(
       'leyyo.file.chunked.memory.exception',
       `The chunk store "${name}" keeps its uploads in memory in ${environment}`,
-      { name, environment, reason },
+      {
+        name,
+        environment,
+        reason,
+        hint: 'The reason is taken as given and cannot be checked. A memory store keeps the uploads of one process: the pods do not share them and a restart loses them.',
+      },
     );
+    attached.isChecked = true;
   }
 
   $testReset(): void {

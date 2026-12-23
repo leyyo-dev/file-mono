@@ -23,6 +23,16 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
   when there are several (`uploader`, `main` by default). The pool `chunkedUploaders` holds them.
   `ChunkedUploadHost` starts them at ready; a setup never attached, a missing uploader, a chunk
   over a limit or `as: 'bucket'` without a target stops the start.
+  The memory check runs when the uploader opens; an uploader that never opens (no
+  `ChunkedUploadHost`, no `chunkedUploaders.start`) has no start to fail at, so there it is checked
+  when the uploader first reaches for its store (`uploader.store`, the one way the upload flow gets
+  it; the user, 2026-12-23): refused, the call fails with `leyyo.file.chunked.memory-refused` and
+  keeps nothing; allowed, the line `leyyo.file.chunked.memory.exception` is logged then (now with a
+  `hint`). Each store is checked and logged once, whichever path comes first; a later use costs
+  one flag beside the lookup of the store. Before the config stage the variable cannot be read, so
+  the check waits for the open or the next use. An empty option no longer hides the variable
+  (before, `memory: { reason: '' }` was refused although `FILE_CHUNKED_MEMORY_REASON` was set). A
+  store taken with `chunkStores.get()` and written by hand is not checked there.
 - **Chunks in a database, always:** the next chunk of an upload may reach another pod, so the
   sessions and the chunks live in a database every pod shares (`ChunkStore`), never in a pod's
   memory, a temp folder or a cache (`g:cas.1.3:r`). The store of a database is
