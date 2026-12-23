@@ -217,6 +217,15 @@ export interface ChunkStore {
    */
   chunks(id: string, fromBytes?: number): AsyncIterable<Uint8Array>;
   /**
+   * Optional: fills `into` with the bytes of an upload from `fromBytes` on and gives how many it
+   * wrote; fewer than `into.length` only when the chunks end or are gone before it is full. A
+   * store that reads a range straight into the caller's memory (a folder,
+   * `@leyyo/file-chunked-files`) has it, so a native part is read into the one buffer that goes to
+   * the bucket, without a buffer per piece and a copy of each (file-236). Without it the uploader
+   * reads `chunks`.
+   */
+  read?(id: string, fromBytes: number, into: Uint8Array): Promise<number>;
+  /**
    * Keeps a part written to the target bucket and drops the chunks that end at or before its end,
    * the part first; a part of the same number is replaced. Nothing when the upload is gone.
    */

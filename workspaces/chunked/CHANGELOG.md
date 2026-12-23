@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.29 (2026-12-23)
+
+a chunked upload reads its parts straight into their buffer and writes arrived pieces in batches (file-236)
+
 ## 0.2.28 (2026-12-23)
 
 the memory reason: a blank option no longer hides the variable, and the first use checks a store that no start checked (prd.12)

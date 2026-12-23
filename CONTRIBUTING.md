@@ -74,6 +74,18 @@ from leyyo/bucket-mono, where they were made.
   the test, never with a static import, which would register the package's classes a second time
   beside the built copy (`FQN "…" is already used`) (2026-12-23).
 
+## Benches
+
+- A bench (`bench/*.bench.ts`, `vitest bench --run`, the leyyo `tst.3` rule) is not a test: it is
+  typed and linted, never part of `npm run check`, and calls no `$test` method. `npm run bench`
+  at the root runs them all, in a workspace its own.
+- `workspaces/chunked-files/bench/upload.bench.ts` measures a chunked upload end to end (file-236):
+  the built packages (`npm run build` first) as an application in a process of its own
+  (`bench/fixtures/serve.ts`, bundled below `node_modules/.cache`), so the processor time is the
+  server's alone, every thread of it. A change of the path of a chunk (`uploadFlow._write`,
+  `partCutter`, `appendStream` and `read` of a store) is measured with it before and after, back
+  to back, several times: other work on the machine moves a run by 10 %.
+
 ## Before committing
 
 `npm run check` must pass. Packages version on their own: every commit raises the version of

@@ -312,6 +312,77 @@ appends any chunk. Nothing in the flow tells a cut chunk from a short one, and i
 - It needs a `@leyyo/server` with the change (the release after 2.0.78); an older one drops the
   cut chunk whole, as before. Function platforms get a body whole and never see a cut.
 
+### The processor time of a chunk (file-236, 2026-12-23)
+
+The large-upload comparison measured 61–62 ms of processor time per 8 MiB chunk against 14 ms of
+tus's own server, and a small request that waits 7–8 ms while an upload runs against 1–2 ms. The
+bench `workspaces/chunked-files/bench/upload.bench.ts` reproduces it inside the repository: a tus
+upload of 24 chunks of 8 MiB through `@leyyo/server` over `node:http` on the loopback into
+`ChunkedFiles` and a `BucketFs` bucket (native parts of 5 MiB), the built packages in a process of
+their own, `process.cpuUsage()` of that process, a small `GET` every 20 ms on a second connection.
+Measured on an Apple M3 Max (16 cores, 64 GB, macOS 15.2), Node.js 26.12.1, `@leyyo/core` 2.0.276,
+`@leyyo/server` 2.0.141, `@leyyo/server-node` 2.0.41, `@leyyo/bucket-fs` 2.0.32, 2026-12-23, while
+other work ran on the machine (load average 9–14; under a load of 12–46 every number is about
+15 % higher, the ratios the same); medians of 7 uploads, three runs each, before and after back
+to back.
+
+| Per 8 MiB chunk                  | Before       | After         |
+| -------------------------------- | ------------ | ------------- |
+| processor time of the server     | 61–63 ms     | 52–56 ms      |
+| of it: system / the main thread  | 15.5 / 27 ms | 13–14 / 25 ms |
+| time                             | 32–33 ms     | 30–33 ms      |
+| longest wait of a small request  | 6.5–7.1 ms   | 6.9–7.3 ms    |
+| longest delay of the event loop  | 8.0–9.1 ms   | 7.9–8.7 ms    |
+| the same upload without a bucket | 25.9 ms      | 22.3 ms       |
+
+Where the 62 ms went (a CPU profile of the main thread, a sample of every thread, `--trace-gc`,
+and each step measured alone):
+
+- **The completion in the bucket, about 16 ms (26 %).** `completeMultipart` of `@leyyo/bucket-fs`
+  copies every part into the object: 380–410 ms for 192 MiB, read and written in pieces of 64 KiB
+  through four stream layers.
+- **The collector, about 15 ms (a quarter; estimated from the thread sample).** Every buffer of
+  bytes counts against V8's limit, and a full collection marks the whole heap on four threads:
+  120–145 of them in 76 chunks. A chunk made 32 MiB of buffers: 8 of the socket, 8 read back from
+  the store in pieces of a megabyte, 8 of parts, 8 read again at the completion.
+- **The MD5 of the parts, 10.8 ms (17 %).** `putPart` of `@leyyo/bucket-fs` hashes a part in one
+  call on the event loop: 6.7 ms for 5 MiB. This is the wait of the small request; nothing else
+  holds the loop longer than 2 ms (without a bucket the longest wait is 0.9–1.1 ms).
+- **The body to the store, 14 ms**: reading the socket about 6.5 ms, 128 writes of 64 KiB 3.5 ms,
+  the SHA-256 of the repeat check 3.1 ms (streamed, once, in the same pass; hardware SHA), the
+  record about 1 ms (a `PATCH` of 1 KiB costs 0.9–1.2 ms in all).
+- **Reading a part back and writing it, about 7 ms**: 2.6 ms to read 8 MiB in pieces of a
+  megabyte, 1.5 ms to copy them into the part, the rest the part file.
+
+Nothing in the flow collects a body, hashes it twice or writes synchronously: the body is
+streamed to the store and hashed once in the same pass, no write is synced to the disk, and the
+server's reader adds no copy (its share of the profile is under 1 %).
+
+What changed here:
+
+- **A part is read straight into its buffer** (`ChunkStore.read`, optional; the folder store has
+  it). The part cutter filled a part from `chunks`: a new buffer per megabyte and a copy of each.
+  Now the store reads the range into the one buffer that goes to `putPart`: 8 MiB of buffers per
+  chunk fewer, 95 full collections instead of 120. Alone: about 56 against 62 ms (−10 to −12 %).
+- **A write per batch** (`appendStream` of the folder store). A piece of the socket was a write of
+  its own, each a round trip to the thread pool. Now the pieces that arrive while a write runs go
+  out together (`writev`), the source waiting once a megabyte waits; no piece waits for a batch to
+  fill, so a kill keeps what it kept before (file-t242). On the upload without a bucket: 22.3
+  against 25.9 ms (−14 %); with the bucket −6 %.
+- Tried and not kept: a fixed batch of a megabyte before a write gained the same 6 % but lost up
+  to a megabyte of arrived bytes at a kill (file-234 promises them); one part buffer reused for
+  every part gained 6.5 % (and 50 MiB of RSS) but needs `putPart` to promise that it keeps no
+  reference to the bytes, which `@leyyo/bucket` does not say.
+- The SHA-256 stays: the repeat check is the design's ("Repeats"), and it costs 3 ms.
+
+What is left is not in this repository (measured here on a patched copy of `@leyyo/bucket-fs`,
+restored after): the part's hash off the event loop (SHA-256 by `crypto.subtle.digest`, on the
+thread pool) takes the wait of the small request from 7.0 to 1.2 ms, the processor time from 50 to
+44 ms and the time of a chunk from 29.5 to 22 ms; reading the parts at the completion in pieces of
+a megabyte takes the completion from 380 to 225 ms for 192 MiB (50 to 45 ms per chunk); both
+together 40 ms per chunk and 20.6 ms of time. After them the collector and the second write of
+every byte (a part file, then the object) are the distance to tus, which appends to one file.
+
 ### Extension points (`prd.2.3`)
 
 - `ChunkStore`: a store of another database implements it and runs `chunkedUploadSuite` and

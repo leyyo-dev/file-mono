@@ -1,7 +1,7 @@
-import { afterAll, afterEach, describe, onTestFinished, test, vi } from 'vitest';
+import { afterAll, afterEach, describe, onTestFinished, test, vi, type MockInstance } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, open, readdir, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
@@ -15,6 +15,7 @@ import {
   chunkStores,
   ChunkedUploader,
   chunkedUploaders,
+  type ChunkedFile,
   type ChunkedUploaderOptions,
   type ChunkedUploadRecord,
 } from '@leyyo/file-chunked';
@@ -81,6 +82,40 @@ const opened = async (root: string): Promise<FilesChunkStore> => {
   const store = filesStoreOf({ folder: root });
   await store.open();
   return store;
+};
+
+const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+type WriteBytes = (
+  this: FileHandle,
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+) => Promise<{ bytesWritten: number; buffer: Uint8Array }>;
+type WritePieces = (
+  this: FileHandle,
+  pieces: readonly Uint8Array[],
+) => Promise<{ bytesWritten: number; buffers: readonly Uint8Array[] }>;
+
+/** The file handles of `node:fs/promises`, watched: every handle shares one prototype. */
+const fileHandleSpies = async (
+  root: string,
+): Promise<{
+  readonly realWrite: WriteBytes;
+  readonly write: MockInstance<WriteBytes>;
+  readonly writev: MockInstance<WritePieces>;
+}> => {
+  const probe = await open(join(root, 'probe'), 'w');
+  const prototype = Object.getPrototypeOf(probe) as FileHandle;
+  await probe.close();
+  await rm(join(root, 'probe'));
+  return {
+    // The real call, for a mock that lets some writes through; always called with its handle.
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- kept to be called with `.call(handle)`
+    realWrite: prototype.write,
+    write: vi.spyOn(prototype, 'write') as unknown as MockInstance<WriteBytes>,
+    writev: vi.spyOn(prototype, 'writev') as unknown as MockInstance<WritePieces>,
+  };
 };
 
 const server = () => NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
@@ -370,6 +405,219 @@ describe('the chunk store on the file system', () => {
       },
       { timeout: 5000 },
     );
+  });
+
+  test('[file-t272] read fills the buffer of the caller from the chunk files: across chunks, from an offset, short at the end, nothing of a later chunk once a part took the bytes', async () => {
+    const store = await opened(await folder());
+    const record = recordOf(30);
+    await store.create(record);
+    const expiresAtMs = Date.now() + 60_000;
+    for (const [start, value] of [
+      [0, 1],
+      [10, 2],
+      [20, 3],
+    ] as const) {
+      await store.append(record.id, {
+        startBytes: start,
+        bytes: new Uint8Array(10).fill(value),
+        digest: `d${String(start)}`,
+        expiresAtMs,
+      });
+    }
+    const read = async (fromBytes: number, size: number): Promise<number[]> => {
+      // A buffer with other bytes in it: only what was read counts.
+      const into = new Uint8Array(size).fill(9);
+      const filled = await store.read(record.id, fromBytes, into);
+      return [...into.subarray(0, filled)];
+    };
+    assert.deepEqual(await read(0, 30), [...(await readAll(store, record.id))]);
+    assert.deepEqual(await read(7, 8), [1, 1, 1, 2, 2, 2, 2, 2]);
+    assert.deepEqual(await read(10, 10), Array<number>(10).fill(2));
+    // Past the end: what is there, then short.
+    assert.deepEqual(await read(25, 10), [3, 3, 3, 3, 3]);
+    assert.deepEqual(await read(30, 4), []);
+    assert.deepEqual(await read(0, 0), []);
+    // A kept part drops the chunks it covers: a read of its bytes gives none of the next chunk.
+    await store.keepPart(record.id, { partNumber: 1, etag: 'e', sizeBytes: 10, endBytes: 10 });
+    assert.deepEqual(await read(0, 20), []);
+    assert.deepEqual(await read(10, 20), [
+      ...Array<number>(10).fill(2),
+      ...Array<number>(10).fill(3),
+    ]);
+    assert.equal(await store.read('missing', 0, new Uint8Array(4)), 0);
+  });
+
+  test('[file-t273] native parts are read straight into the part (read), never through chunks; the object is the bytes sent', async () => {
+    const uploader = await uploaderOn(true)('main', {});
+    const kept: string[] = [];
+    @Controller({ path: '/direct' })
+    class DirectController {
+      @ChunkedUpload({
+        path: '/files',
+        uploader: 'main',
+        chunkSizeBytes: 8 * MIB,
+        maxSizeBytes: 16 * MIB,
+      })
+      @Output('unknown')
+      upload(file: ChunkedFile): Promise<unknown> {
+        kept.push(file.key ?? '');
+        return Promise.resolve({});
+      }
+    }
+    const http = NodeHttpProvider.create()
+      .http({ port: 0, host: '127.0.0.1', bodyLimitBytes: 8 * MIB })
+      .attach();
+    httpServer.mount({ controllers: [DirectController] });
+    await chunkedUploaders.start();
+    const { port } = await http.listen();
+    onTestFinished(async () => {
+      await httpServer.close();
+      httpServer.$testReset();
+      provider.$testClear('http-server');
+      await chunkedUploaders.stop();
+    });
+    const read = vi.spyOn(uploader.store as FilesChunkStore, 'read');
+    const chunks = vi.spyOn(uploader.store, 'chunks');
+    const base = `http://127.0.0.1:${String(port)}`;
+    const tus = { 'Tus-Resumable': '1.0.0' };
+    // 12 MiB in chunks of 8 and 4: parts of 5, 5 and 2 MiB, the second across both chunks.
+    const sent = randomBytes(12 * MIB);
+    const created = await fetch(`${base}/direct/files`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': String(sent.length) },
+    });
+    assert.equal(created.status, 201);
+    const address = new URL(created.headers.get('location') ?? '', base).href;
+    for (const [start, end] of [
+      [0, 8 * MIB],
+      [8 * MIB, 12 * MIB],
+    ] as const) {
+      const patched = await fetch(address, {
+        method: 'PATCH',
+        headers: {
+          ...tus,
+          'Upload-Offset': String(start),
+          'Content-Type': 'application/offset+octet-stream',
+        },
+        body: sent.subarray(start, end),
+      });
+      assert.equal(patched.status < 300, true, String(patched.status));
+    }
+    assert.equal(kept.length, 1);
+    const object = await uploader.target.get(kept[0] ?? '');
+    const stored = Buffer.from(await new Response(object.body).arrayBuffer());
+    assert.equal(stored.length, sent.length);
+    assert.equal(sha256(stored), sha256(sent));
+    assert.deepEqual(
+      read.mock.calls.map((c) => [c[1], c[2].length]),
+      [
+        [0, 5 * MIB],
+        [5 * MIB, 5 * MIB],
+        [10 * MIB, 2 * MIB],
+      ],
+    );
+    assert.equal(chunks.mock.calls.length, 0);
+  });
+
+  test('[file-t274] a streamed chunk of many small pieces is written whole and in order; the pieces that arrive while a write runs go out together', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const sent = randomBytes(3 * MIB + 123);
+    const record = recordOf(sent.length - 23);
+    await store.create(record);
+    const handles = await fileHandleSpies(root);
+    // Pieces of 1 to 4096 bytes, with an empty one among them.
+    const pieces: Uint8Array[] = [];
+    for (let index = 0, at = 0; at < sent.length; index++) {
+      const size = index === 5 ? 0 : 1 + ((index * 7919) % 4096);
+      pieces.push(sent.subarray(at, at + size));
+      at += size;
+    }
+    const written = await store.appendStream(record.id, {
+      startBytes: 0,
+      bytes: Readable.from(pieces),
+      expiresAtMs: Date.now() + 60_000,
+    });
+    // The declared length ends inside a batch: the bytes past it are not written.
+    const expected = sent.subarray(0, record.lengthBytes);
+    assert.equal(written?.sizeBytes, expected.length);
+    assert.equal(written.isPastLength, true);
+    assert.equal(written.failure, undefined);
+    assert.equal(written.digest, sha256(expected));
+    assert.equal(sha256(await readAll(store, record.id)), sha256(expected));
+    assert.equal((await store.find(record.id))?.offsetBytes, expected.length);
+    // About 1,500 pieces: batches, far fewer calls of the file system than pieces.
+    const calls = handles.write.mock.calls.length + handles.writev.mock.calls.length;
+    assert.equal(handles.writev.mock.calls.length > 0, true);
+    assert.equal(calls < 400, true, String(calls));
+  });
+
+  test('[file-t275] a write that fails ends the streamed chunk: the bytes written before it are kept and counted, the digest is theirs, the source is read no further', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const record = recordOf(40 * 1000);
+    await store.create(record);
+    const handles = await fileHandleSpies(root);
+    const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    // The first write takes its bytes, the second fails.
+    handles.write.mockImplementationOnce(handles.realWrite);
+    handles.write.mockRejectedValueOnce(full);
+    handles.writev.mockRejectedValueOnce(full);
+    let yielded = 0;
+    async function* body(): AsyncGenerator<Uint8Array> {
+      for (let index = 0; index < 40; index++) {
+        yielded++;
+        yield new Uint8Array(1000).fill(index + 1);
+        // A turn of the event loop: the write before is over when the next piece comes.
+        await testTool.settle(2);
+      }
+    }
+    const written = await store.appendStream(record.id, {
+      startBytes: 0,
+      bytes: body(),
+      expiresAtMs: Date.now() + 60_000,
+    });
+    assert.equal(written?.failure, full);
+    assert.equal(written.sizeBytes, 1000);
+    assert.equal(written.digest, sha256(new Uint8Array(1000).fill(1)));
+    assert.equal(yielded < 10, true, String(yielded));
+    assert.equal((await store.find(record.id))?.offsetBytes, 1000);
+    assert.deepEqual([...(await readAll(store, record.id))], Array<number>(1000).fill(1));
+  });
+
+  test('[file-t276] a short write of the file system is finished piece by piece: nothing is lost or written twice', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const sent = randomBytes(2 * MIB);
+    const record = recordOf(sent.length);
+    await store.create(record);
+    const handles = await fileHandleSpies(root);
+    // Every batch is taken short: its first piece and half of the second.
+    handles.writev.mockImplementation(async function short(
+      this: FileHandle,
+      pieces: readonly Uint8Array[],
+    ) {
+      const [first, second] = pieces;
+      const head = first ?? new Uint8Array(0);
+      const half = (second ?? new Uint8Array(0)).subarray(0, Math.ceil((second?.length ?? 0) / 2));
+      await handles.realWrite.call(this, head, 0, head.length);
+      await handles.realWrite.call(this, half, 0, half.length);
+      return { bytesWritten: head.length + half.length, buffers: [...pieces] };
+    });
+    const pieces: Uint8Array[] = [];
+    for (let at = 0; at < sent.length; at += 3000) {
+      pieces.push(sent.subarray(at, at + 3000));
+    }
+    const written = await store.appendStream(record.id, {
+      startBytes: 0,
+      bytes: Readable.from(pieces),
+      expiresAtMs: Date.now() + 60_000,
+    });
+    assert.equal(written?.sizeBytes, sent.length);
+    assert.equal(written.failure, undefined);
+    assert.equal(written.digest, sha256(sent));
+    assert.equal(handles.writev.mock.calls.length > 0, true);
+    assert.equal(sha256(await readAll(store, record.id)), sha256(sent));
   });
 
   test('[file-t244] the setup: configure once, attach only configured, the folder from FILE_CHUNKED_FILES_FOLDER per name, none refused at open', async () => {

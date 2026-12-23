@@ -28,4 +28,12 @@ export interface FilesChunkStore extends ChunkStore {
    * of `@leyyo/server`), else `append` with the whole chunk.
    */
   appendStream(id: string, write: ChunkStreamWrite): Promise<ChunkStreamWritten | undefined>;
+  /**
+   * Fills `into` with the bytes of an upload from `fromBytes` on, read from the chunk files
+   * straight into it, and gives how many it wrote: fewer than `into.length` when the chunks end
+   * before it is full, and none of a later chunk when the bytes at `fromBytes` are gone (a kept
+   * part dropped them). The uploader reads a native part with it, into the one buffer that goes to
+   * the bucket (file-236).
+   */
+  read(id: string, fromBytes: number, into: Uint8Array): Promise<number>;
 }

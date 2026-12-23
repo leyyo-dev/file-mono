@@ -409,9 +409,19 @@ class PartCutter {
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     const { fromBytes, size } = range;
+    const { store } = uploader;
     const bytes = new Uint8Array(size);
+    if (store.read !== undefined) {
+      // Straight into the part: no buffer per piece, no copy (file-236).
+      const read = await store.read(id, fromBytes, bytes);
+      signal?.throwIfAborted();
+      if (read === size) {
+        return bytes;
+      }
+      throw new ChunkedUploadNotFoundError();
+    }
     let filled = 0;
-    for await (const chunk of uploader.store.chunks(id, fromBytes)) {
+    for await (const chunk of store.chunks(id, fromBytes)) {
       signal?.throwIfAborted();
       const take = chunk.subarray(0, size - filled);
       bytes.set(take, filled);

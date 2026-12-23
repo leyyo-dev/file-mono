@@ -246,6 +246,12 @@ Two optional calls (0.2.7) give the store's clock and its own expiry:
 | `now()`   | the store's clock in milliseconds; the uploader reads every time from it (`uploader.now()`: expiries, completion claims, the sweep), else from the process clock   |
 | `purge()` | removes what expired and needs nothing of the uploader (the `done` uploads kept for repeats), by the store's own expiry; the sweep calls it after the expired ones |
 
+One optional call reads a native part without a buffer per piece (file-236):
+
+| Call                        | What it does                                                                                                                                                                                                                                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read(id, fromBytes, into)` | fills `into` with the bytes of the upload from `fromBytes` on and gives how many it wrote; fewer than `into.length` only when the chunks end or are gone before it is full. With it the uploader reads a part straight into the buffer that goes to `putPart`; without it it reads `chunks` and copies them (file-t273) |
+
 **Breaking in 0.2.0, for store authors only.** `ChunkStore` has four new calls, and two calls drop
 more. A store written for 0.1 does not compile against 0.2 until it has them.
 

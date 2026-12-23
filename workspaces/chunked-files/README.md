@@ -89,6 +89,18 @@ expiresAtMs })` writes a chunk into `<start>.open` as its bytes arrive and renam
   `@leyyo/server`), so a chunk cut by a client that went or by a kill keeps the bytes that arrived
   (file-t249). A repeated chunk, or a server that reads the body whole (the memory server, a lazy
   controller not loaded yet), still goes through `append`.
+- **A write per batch, not per piece of the socket** (file-236). An open chunk is written as soon
+  as the file is free; the pieces that arrive while a write runs go out together in the next one
+  (`writev`), and the source waits once a megabyte waits behind the running write. Nothing waits
+  for a batch to fill, so a kill keeps what it kept before (file-t242); a fast sender costs a call
+  of the file system per batch instead of one per 64 KiB (file-t274). A write that fails ends the
+  chunk with the bytes written before it (`failure`; file-t275); a short write of the file system
+  is finished piece by piece (file-t276).
+- **A part is read straight into its buffer** (file-236). `read(id, fromBytes, into)` fills the
+  caller's buffer from the chunk files and gives how many bytes it wrote: fewer when the chunks
+  end first, none of a later chunk when the bytes at `fromBytes` are gone (file-t272). The
+  uploader reads a native part with it, so the part is not read in pieces of a megabyte and copied
+  (file-t273).
 - `done` uploads keep only their record, with the answer of their completion, until `doneKeepMs`;
   the sweep of the uploader removes them with the expired ones.
 - A chunk is one file, so the store's `maxChunkBytes` is 1 GiB; the body the server reads into
@@ -105,6 +117,16 @@ locker of its own for several instances. A store every pod shares without either
 
 `countActive` and the sweep read every `upload.json` of the folder: fine for the uploads of one
 service, not for a folder of hundreds of thousands of uploads.
+
+## Benchmark
+
+`npm run bench` (`bench/upload.bench.ts`, after `npm run build`) uploads 24 chunks of 8 MiB by
+tus through `@leyyo/server` over `node:http` on the loopback into this store and a `BucketFs`
+bucket, the setup of the large-upload comparison, with the server in a process of its own. Its
+rows: the time and the processor time of the server per chunk, the longest wait of a small request
+on a second connection and the longest delay of the server's event loop; a second table runs the
+same upload without the bucket and without the folder store. The numbers and what they showed are
+in `docs/design.md` of the repository ("The processor time of a chunk").
 
 ## Testing
 

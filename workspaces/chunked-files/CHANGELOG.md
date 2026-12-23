@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-23)
+
+a chunked upload reads its parts straight into their buffer and writes arrived pieces in batches (file-236)
+
 ## 0.1.7 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

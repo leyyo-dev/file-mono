@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
   mkdir,
@@ -53,6 +53,114 @@ const MAX_CHUNK_BYTES = 1_073_741_824;
 
 /** How much of a chunk file `chunks` reads at a time. */
 const READ_BYTES = 1_048_576;
+
+/** How many bytes of an open chunk may wait for the write that runs before the source waits. */
+const WRITE_AHEAD_BYTES = 1_048_576;
+
+type FileHandle = Awaited<ReturnType<typeof openFile>>;
+
+/**
+ * The writer of an open chunk. A piece is written as soon as the file is free; the pieces that
+ * arrive while a write runs go out together in the next one, so a fast sender costs a call of the
+ * file system per batch, not one per piece of the socket (file-236). Nothing waits for a batch to
+ * fill: what arrived is in the write that runs or in the one right behind it, so a kill keeps what
+ * it kept before. The digest and the size count what was written.
+ */
+class OpenChunkWriter {
+  private _sizeBytes = 0;
+  private _queue: Uint8Array[] = [];
+  private _queuedBytes = 0;
+  private _writing: Promise<void> | undefined;
+  private _failure: { readonly error: unknown } | undefined;
+
+  constructor(
+    private readonly _handle: FileHandle,
+    private readonly _hash: Hash,
+  ) {}
+
+  /** The bytes written so far. */
+  get sizeBytes(): number {
+    return this._sizeBytes;
+  }
+
+  /**
+   * Takes a piece. Gives a promise to wait for when a megabyte waits behind the running write (or
+   * a write failed: it rejects with that failure), else nothing.
+   */
+  add(piece: Uint8Array): Promise<void> | undefined {
+    if (this._failure !== undefined) {
+      return this.end();
+    }
+    if (piece.length > 0) {
+      this._queue.push(piece);
+      this._queuedBytes += piece.length;
+      this._writing ??= this._drain();
+    }
+    return this._queuedBytes >= WRITE_AHEAD_BYTES ? this.end() : undefined;
+  }
+
+  /**
+   * Waits until every piece taken is written.
+   * @throws {unknown} The failure of a write; the pieces behind it were not written.
+   */
+  async end(): Promise<void> {
+    await this._writing;
+    if (this._failure !== undefined) {
+      throw this._failure.error;
+    }
+  }
+
+  private async _drain(): Promise<void> {
+    try {
+      while (this._queue.length > 0) {
+        const batch = this._queue;
+        this._queue = [];
+        this._queuedBytes = 0;
+        await this._write(batch);
+      }
+    } catch (e) {
+      this._failure = { error: e };
+      this._queue = [];
+      this._queuedBytes = 0;
+    } finally {
+      this._writing = undefined;
+    }
+  }
+
+  /** Writes the pieces in order at the position of the file, in one call when the system takes it. */
+  private async _write(batch: readonly Uint8Array[]): Promise<void> {
+    const [first] = batch;
+    let skip =
+      batch.length === 1 && first !== undefined
+        ? (await this._handle.write(first, 0, first.length)).bytesWritten
+        : (await this._handle.writev(batch)).bytesWritten;
+    this._count(batch, skip);
+    // A short write: the rest piece by piece.
+    for (const piece of batch) {
+      let done = Math.min(skip, piece.length);
+      skip -= done;
+      while (done < piece.length) {
+        const { bytesWritten } = await this._handle.write(piece, done, piece.length - done);
+        this._count([piece.subarray(done, done + bytesWritten)], bytesWritten);
+        done += bytesWritten;
+      }
+    }
+  }
+
+  /** Counts the first `written` bytes of the pieces into the size and the digest. */
+  private _count(pieces: readonly Uint8Array[], written: number): void {
+    let left = written;
+    for (const piece of pieces) {
+      if (left <= 0) {
+        return;
+      }
+      const part = left >= piece.length ? piece : piece.subarray(0, left);
+      this._hash.update(part);
+      this._sizeBytes += part.length;
+      left -= part.length;
+    }
+  }
+}
 
 /**
  * The uploads in a folder, a folder per upload: its record (`upload.json`) and its chunks
@@ -131,27 +239,36 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       const path = this._chunkPath(id, write.startBytes, 'open');
       const room = entry.record.lengthBytes - write.startBytes;
       const hash = createHash('sha256');
-      let sizeBytes = 0;
+      let takenBytes = 0;
       let isPastLength = false;
       let failure: unknown;
       const handle = await openFile(path, 'w');
+      const writer = new OpenChunkWriter(handle, hash);
       try {
-        for await (const piece of write.bytes) {
-          const left = room - sizeBytes;
-          const kept = piece.length > left ? piece.subarray(0, left) : piece;
-          await this._writeAll(handle, kept);
-          hash.update(kept);
-          sizeBytes += kept.length;
-          if (kept.length < piece.length) {
-            isPastLength = true;
-            break;
+        try {
+          for await (const piece of write.bytes) {
+            const left = room - takenBytes;
+            const kept = piece.length > left ? piece.subarray(0, left) : piece;
+            takenBytes += kept.length;
+            const waited = writer.add(kept);
+            if (waited !== undefined) {
+              await waited;
+            }
+            if (kept.length < piece.length) {
+              isPastLength = true;
+              break;
+            }
           }
+        } finally {
+          // What arrived before a source failed is written too.
+          await writer.end();
         }
       } catch (e) {
         failure = e;
       } finally {
         await handle.close();
       }
+      const { sizeBytes } = writer;
       const digest = hash.digest('hex');
       if (sizeBytes === 0) {
         await rm(path, { force: true });
@@ -232,6 +349,28 @@ class FilesChunkStoreImpl implements FilesChunkStore {
         }
       }
     }
+  }
+
+  async read(id: string, fromBytes: number, into: Uint8Array): Promise<number> {
+    const offset = (await this._read(id))?.record.offsetBytes ?? 0;
+    let filled = 0;
+    for (const chunk of await this._chunkFiles(id, CHUNK)) {
+      const from = fromBytes + filled;
+      const end = Math.min(chunk.end, offset);
+      if (filled === into.length || chunk.start > from) {
+        // Full, or the bytes at `from` are gone (a part took them): nothing of a later chunk.
+        break;
+      }
+      if (end > from) {
+        const wanted = Math.min(end - from, into.length - filled);
+        const read = await this._readRange(chunk.path, from - chunk.start, into, filled, wanted);
+        filled += read;
+        if (read < wanted) {
+          break;
+        }
+      }
+    }
+    return filled;
   }
 
   async keepPart(id: string, part: ChunkPart): Promise<void> {
@@ -379,15 +518,27 @@ class FilesChunkStoreImpl implements FilesChunkStore {
     });
   }
 
-  /** Writes every byte of `bytes` at the position of the file. */
-  private async _writeAll(
-    handle: Awaited<ReturnType<typeof openFile>>,
-    bytes: Uint8Array,
-  ): Promise<void> {
-    let done = 0;
-    while (done < bytes.length) {
-      const { bytesWritten } = await handle.write(bytes, done, bytes.length - done);
-      done += bytesWritten;
+  /** Reads `length` bytes of a file from `position` into `into` at `at`; how many were there. */
+  private async _readRange(
+    path: string,
+    position: number,
+    into: Uint8Array,
+    at: number,
+    length: number,
+  ): Promise<number> {
+    const handle = await openFile(path, 'r');
+    try {
+      let done = 0;
+      while (done < length) {
+        const { bytesRead } = await handle.read(into, at + done, length - done, position + done);
+        if (bytesRead === 0) {
+          break;
+        }
+        done += bytesRead;
+      }
+      return done;
+    } finally {
+      await handle.close();
     }
   }
 
