@@ -197,8 +197,8 @@ describe('the records chunk store', () => {
     const spy = vi.spyOn(store.chunkRecords, 'find').mockImplementation(async (query) => {
       const page = await find(query);
       queries.push([query.after !== undefined, query.offset, query.orderBy !== undefined]);
-      // After the first ordered page (the read before it found the upload too large for one).
-      if (queries.length === 2) {
+      // After the first page.
+      if (queries.length === 1) {
         await store.chunkRecords.remove(loser);
       }
       return page;
@@ -208,10 +208,8 @@ describe('the records chunk store', () => {
     } finally {
       spy.mockRestore();
     }
-    // One read without an order, then two ordered pages, the second after the place of the last
-    // link of the first; no offset.
+    // Two ordered pages, the second after the place of the last link of the first; no offset.
     assert.deepEqual(queries, [
-      [false, undefined, false],
       [false, undefined, true],
       [true, undefined, true],
     ]);

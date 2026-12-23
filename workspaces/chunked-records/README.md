@@ -133,12 +133,13 @@ part is `{ uploadId, partNumber, etag, sizeBytes, endBytes }`.
   again, in the record layer.
 - **On the layer only.** `countActive` is the record layer's `count`; the links of the chunks are
   read with its `find` and `select` (without the bytes), and a chunk read so is removed without its
-  revision. An upload of fewer than 1000 chunk records is one read without an order, the links
-  sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort memory
-  on chunks of a mebibyte. A larger upload is read a page at a time in the order of the index
-  `upload`, each page after the last link read (`after` of the layer), so a chunk removed
-  meanwhile moves no other out of the pages; on MySQL keep the chunks of such an upload small
-  (64 KiB ones are read; a mebibyte does not fit its sort buffer).
+  revision. Every upload is read a page at a time in the order of the index `upload`,
+  each page after the last link read (`after` of the layer), so a chunk removed meanwhile moves
+  no other out of the pages. Where MySQL sorts the rows instead of reading the index, a page of
+  chunks of a mebibyte does not fit its sort buffer (error 1038); the record layer then reads
+  the page in two steps (`@leyyo/record` 0.1.18, `@leyyo/record-mysql` 0.1.9). The cost: on a
+  new MySQL table without statistics each page pays one failed try plus a read of the keys of
+  the matching rows.
 
 ## Chunk size
 

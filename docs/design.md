@@ -215,19 +215,24 @@ expiresAtMs)` and the order the expiry alone (record-60, 2026-12-23; decided by 
   `_linksOf` (the links of an upload's chunk records, for `chunks`, `keepPart` and the removal
   of the chunks) had offset pages without an order, checked against the layer's `count` and read
   up to three times; a chunk record removed between two pages and the one the offset then
-  stepped over cancelled out in that count, and the chain read as broken. It was to get an order
-  and `after` for every read; on ly-mysql (MySQL 8.4, 2026-12-23) that failed: the ordered read
-  of an upload of 40 chunks of a mebibyte, and file-t140 and file-t141 of the suite, ended with
-  `Out of sort memory` (1038), although the index `upload` `(uploadId, startBytes)` has the
-  order. MySQL sorts the whole rows, their bytes included (the SQL stores apply `select` after
-  reading). So (decided by the session that works the todo, 2026-12-23, not by the user yet): an
-  upload of fewer than 1000 chunk records is one read without an order, as before, and the links
-  are sorted in the process; a larger one is read again in the order of the index, a page after
-  the last link (`after`: its start, then its key), where a chunk record removed meanwhile moves
-  no other out of the pages (file-t267). The count and the retries are gone. Left open: on MySQL
-  the ordered pages of such an upload still sort (1001 chunks of 64 KiB were read on ly-mysql;
-  with chunks of a mebibyte the sort is expected to fail as above, not tried); it needs the
-  record layer to read a MySQL page from the index or to sort without the unselected fields.
+  stepped over cancelled out in that count, and the chain read as broken. Every upload is now
+  read in the order of the index `upload` `(uploadId, startBytes)`, with `select` of the link
+  paths, a page after the last link (`after`: its start, then its key), where a chunk record
+  removed meanwhile moves no other out of the pages (file-t267). The count and the retries are
+  gone.
+  On ly-mysql (MySQL 8.4, 2026-12-23) the first try of that failed: the ordered read of an
+  upload of 40 chunks of a mebibyte, and file-t140 and file-t141 of the suite, ended with `Out
+of sort memory` (1038); where MySQL sorts instead of reading the index, it sorts the whole
+  rows, their bytes included. For some hours an upload of fewer than 1000 chunk records was
+  therefore one read without an order and only a larger one was read in ordered pages; that
+  hybrid is gone (same day, by the session that works the todo, not by the user yet). The record
+  layer now answers it (`@leyyo/record` 0.1.18, the floor of the range; `@leyyo/record-mysql`
+  0.1.9, `@leyyo/record-sql` 0.1.10): a find that fails with 1038 is sent again as one statement
+  of two steps, the keys and the order keys of the matching records first, then the rows of the
+  page. file-t268 reads 40 chunks of a mebibyte so (memory, ly-postgres, ly-mysql). The cost
+  stays: on a new MySQL table without statistics each page pays one failed try plus a read of
+  the keys of the matching rows; with statistics the page is read from the index, without a
+  sort.
 - **One clock.** `ChunkStore.now()` (optional, `@leyyo/file-chunked` 0.2.7) gives the store's
   clock; `uploader.now()` reads it for every expiry, completion claim, keep time and sweep
   (file-t163). Before, each pod used its own clock.
@@ -236,8 +241,8 @@ expiresAtMs)` and the order the expiry alone (record-60, 2026-12-23; decided by 
   chunk read so is removed without its revision (`remove(key)`). The pages carried no order then
   and the links were sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs
   out of sort memory on chunks of a mebibyte (seen again on ly-mysql with ordered pages,
-  2026-12-02); since 2026-12-23 only an upload of 1000 chunk records or more is read in ordered
-  pages (above). The two races of the database are the layer's too: `ensure()` of two
+  2026-12-02); since 2026-12-23 every upload is read in ordered pages, and the record layer
+  reads a page MySQL cannot sort in two steps (above). The two races of the database are the layer's too: `ensure()` of two
   pods at once (PostgreSQL's catalog) runs again (file-t162), and an `insertIfAbsent` stopped by a
   MySQL deadlock reads again. The store reads the record store's collection nowhere.
 - **Chunk size.** A chunk is one record as base64: `maxChunkBytes` fits the largest record of the

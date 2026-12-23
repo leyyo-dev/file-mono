@@ -473,30 +473,21 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 
   /**
    * The links of every chunk record of an upload, its losers' included, by start, without the
-   * bytes: the layer's `find` with `select` on the index `upload`; chunks have no TTL. An upload
-   * of fewer than `RECORD_MAX_LIMIT` chunk records is one read without an order, and the links
-   * are sorted here: MySQL sorts the whole rows of an `ORDER BY`, also where an index has the
-   * order, and runs out of sort memory on chunks of a mebibyte (ly-mysql, 2026-12-02 and again
-   * 2026-12-23 with 40 of them). A larger upload is read again in the order of the index
-   * `upload`, a page at a time, each after the place of the last link read (`after` of the
-   * record layer: its start, then its key), so a chunk record removed meanwhile (a loser, a chunk
-   * a kept part covers) moves no other out of the pages (file-t267). On MySQL those ordered pages
-   * need chunks small enough for its sort buffer.
+   * bytes: the layer's `find` with `select` in the order of the index `upload`, a page at a time,
+   * each after the place of the last link read (`after` of the record layer: its start, then its
+   * key), so a chunk record removed meanwhile (a loser, a chunk a kept part covers) moves no
+   * other out of the pages (file-t267); chunks have no TTL. The order costs no sort where the
+   * database reads the page from the index; where MySQL sorts the whole rows instead and runs
+   * out of sort memory on chunks of a mebibyte, the record layer reads the page in two steps
+   * (`@leyyo/record` 0.1.18, file-t268).
    */
   private async _linksOf(id: string): Promise<ChunkLink[]> {
-    const query = {
-      where: [{ path: 'uploadId', op: 'eq' as const, values: [id] }],
-      select: LINK_PATHS,
-    };
-    const all = await this.chunkRecords.find({ ...query, limit: RECORD_MAX_LIMIT });
-    if (all.length < RECORD_MAX_LIMIT) {
-      return chunkChain.linksOf(all);
-    }
     const found: SystemRecord[] = [];
     let after: StoreAfter | undefined;
     for (;;) {
       const page = await this.chunkRecords.find({
-        ...query,
+        where: [{ path: 'uploadId', op: 'eq', values: [id] }],
+        select: LINK_PATHS,
         orderBy: LINK_ORDER,
         limit: RECORD_MAX_LIMIT,
         ...(after === undefined ? {} : { after }),

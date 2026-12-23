@@ -1,4 +1,4 @@
-import { describe, test } from 'vitest';
+import { describe, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { testMatch } from '@leyyo/core/testing';
@@ -6,6 +6,9 @@ import type { ChunkWrite, ChunkedUploadRecord } from '@leyyo/file-chunked';
 import type { RecordsChunkStore } from '@leyyo/file-chunked-records';
 
 let count = 0;
+/** The chunks of the upload of big chunks, and the size of each. */
+const BIG_CHUNKS = 40;
+const BIG_CHUNK_BYTES = 1024 * 1024;
 
 /** A new upload record of `lengthBytes`, uploading, expiring a minute after `nowMs`. */
 export const recordOf = (
@@ -63,6 +66,7 @@ export function sharedStoreScenarios(label: string, pods: Pods): void {
   describe(`records chunk store, shared (${label})`, () => {
     twoPodsTest(pods);
     lifecycleTest(pods);
+    bigChunksTest(pods);
   });
 }
 
@@ -153,6 +157,50 @@ function lifecycleTest(pods: Pods): void {
     await b.keepPart(other.id, { partNumber: 2, etag: 'e3', sizeBytes: 4, endBytes: 8 });
     assert.deepEqual(await a.parts(other.id), []);
   }, 60_000);
+}
+
+/** An upload of big chunks, whose links are read in the order of the index. */
+function bigChunksTest(pods: Pods): void {
+  test('[file-t268] an upload of 40 chunks of a mebibyte is read whole, its links in ordered pages without the bytes, and removed with its chunks', async () => {
+    const [a, b] = await pods();
+    const now = await a.now();
+    const record = recordOf(now, BIG_CHUNKS * BIG_CHUNK_BYTES);
+    await a.create(record);
+    const written = createHash('sha256');
+    for (let index = 0; index < BIG_CHUNKS; index++) {
+      const bytes = new Uint8Array(BIG_CHUNK_BYTES).fill(97 + (index % 26));
+      written.update(bytes);
+      const write: ChunkWrite = {
+        startBytes: index * BIG_CHUNK_BYTES,
+        bytes,
+        digest: createHash('sha256').update(bytes).digest('hex'),
+        expiresAtMs: now + 60_000,
+      };
+      assert.equal(await a.append(record.id, write), true);
+    }
+    const queries: (readonly [boolean, readonly string[] | undefined])[] = [];
+    const find = b.chunkRecords.find.bind(b.chunkRecords);
+    const spy = vi.spyOn(b.chunkRecords, 'find').mockImplementation((query) => {
+      queries.push([query.orderBy !== undefined, query.select]);
+      return find(query);
+    });
+    const read = createHash('sha256');
+    let sizeBytes = 0;
+    try {
+      for await (const chunk of b.chunks(record.id)) {
+        read.update(chunk);
+        sizeBytes += chunk.byteLength;
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    assert.equal(sizeBytes, BIG_CHUNKS * BIG_CHUNK_BYTES);
+    assert.equal(read.digest('hex'), written.digest('hex'));
+    // The links: one ordered page, without the bytes.
+    assert.deepEqual(queries, [[true, ['startBytes', 'sizeBytes', 'nonce', 'prevNonce']]]);
+    await b.remove(record.id);
+    assert.equal(await chunkCount(a, record.id), 0);
+  }, 240_000);
 }
 
 /** Two pods that open at once on a new place, both creating the collections and indexes. */

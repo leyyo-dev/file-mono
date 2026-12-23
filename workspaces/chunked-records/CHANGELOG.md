@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.16 (2026-12-23)
+
+chunk links read in ordered pages by after for every upload (record-60)
+
 ## 2.0.15 (2026-12-23)
 
 loops over a changing set page by after (record-60)
