@@ -178,34 +178,66 @@ repository's own.
 expiresAtMs)` and the order the expiry alone (record-60, 2026-12-23; decided by proposal, by the
   session that works the todo, not by the user yet). On PostgreSQL 16 the first page reads the
   index in its order, without a sort (`EXPLAIN`, 3000 uploads). A database made in those hours
-  keeps its three-field index: `ensure` and `start` never drop or change an index that exists,
-  and on PostgreSQL the start said nothing about it (no `leyyo.record.changed.index`; checked on
-  ly-postgres, the other servers not). `expired` answers the same on it; the pages past the first
-  sort, as the id stands between the expiry and the key. Dropping the index and running
-  `leyyo run core.schema` makes the two-field one; no migration is written, nothing is published.
-- **The expired pages go on after the last expiry read, not at an offset** (record-60,
-  2026-12-23; decided by proposal, by the session that works the todo, not by the user yet).
-  `expired` passes the live completion claims a page at a time. With an offset of the whole set,
-  a completion another pod finished meanwhile pulled every later upload forward by one, and an
-  abandoned one behind it was left out until the next sweep (file-t265). The record layer takes
-  no condition on the record key, so the exact keyset "(expiry > x) OR (expiry = x AND key > k)"
-  cannot be written; the next page asks `expiresAtMs >= last`, the uploads of the last expiry are
-  read again and dropped by their keys, and the page grows by their count. Past the layer's
-  biggest read (`RECORD_MAX_LIMIT`, 1000) the rest of one expiry is stepped over by an offset
-  inside that expiry (file-t266): only there, with more completing uploads of one millisecond
-  than a read takes and one of them leaving meanwhile, an upload may still wait for the next
-  sweep. `_linksOf` keeps its offset pages without an order (MySQL's sort memory, above) and its
-  check against the count.
+  keeps its three-field index: `ensure` and `start` never drop or change an index that exists.
+  A SQL store that finds an index under the name with another list of fields says so once at
+  the start (`@leyyo/record` 0.1.17), as the developer warning `leyyo.record.changed.index`
+  (the collection `leyyo_file_uploads`, the index `ix_leyyo_file_uploads_expiry`, the fix), and
+  goes on. `expired` answers the same on it; its pages past the first may sort, as the id stands
+  between the expiry and the key. No migration is written: nothing is published and the form
+  lived for hours. Two commands renew it, the first on the database (its own form of the
+  statement: MySQL and SQL Server name the table too), the second in the service:
+
+  ```sh
+  DROP INDEX ix_leyyo_file_uploads_expiry;
+  leyyo run core.schema --step records.file.main
+  ```
+
+  (`records.file.{store}` for another record store than `main`; the names carry the configured
+  table prefix.) Seen on ly-postgres with a three-field `expiry` made by hand, 2026-12-23: the
+  start warned once, naming `ix_leyyo_file_uploads_expiry`, and `expired` answered; the other
+  servers were not tried.
+
+- **The expired pages and the links of the chunks go on after the last record read, never at an
+  offset** (record-60, 2026-12-23; decided by proposal, by the session that works the todo, not
+  by the user yet). `expired` passes the live completion claims a page at a time. With an offset
+  of the whole set, a completion another pod finished meanwhile pulled every later upload forward
+  by one, and an abandoned one behind it was left out until the next sweep (file-t265). The pages
+  now use `after` of the record layer (`@leyyo/record` 0.1.17, the floor of the range): the place
+  of the last upload read (`storeMatcher.position(last, orderBy)`: its expiry, then its id),
+  which is the exact keyset "(expiry > x) OR (expiry = x AND key > k)", written by the layer in
+  the statement of the SQL stores and read past by its base on the document stores. One query a
+  page, no offset, and no limit on the uploads of one millisecond (file-t266: 1002 completions
+  of one expiry, one finished between two pages, each read once and the two abandoned ones
+  listed). For some hours of 2026-12-23, before the layer had `after`, the next page asked
+  `expiresAtMs >= last`, dropped the keys it had seen and grew, with an offset inside one expiry
+  past the layer's biggest read (1000), where an upload leaving meanwhile could still hide
+  another; that code is gone.
+  `_linksOf` (the links of an upload's chunk records, for `chunks`, `keepPart` and the removal
+  of the chunks) had offset pages without an order, checked against the layer's `count` and read
+  up to three times; a chunk record removed between two pages and the one the offset then
+  stepped over cancelled out in that count, and the chain read as broken. It was to get an order
+  and `after` for every read; on ly-mysql (MySQL 8.4, 2026-12-23) that failed: the ordered read
+  of an upload of 40 chunks of a mebibyte, and file-t140 and file-t141 of the suite, ended with
+  `Out of sort memory` (1038), although the index `upload` `(uploadId, startBytes)` has the
+  order. MySQL sorts the whole rows, their bytes included (the SQL stores apply `select` after
+  reading). So (decided by the session that works the todo, 2026-12-23, not by the user yet): an
+  upload of fewer than 1000 chunk records is one read without an order, as before, and the links
+  are sorted in the process; a larger one is read again in the order of the index, a page after
+  the last link (`after`: its start, then its key), where a chunk record removed meanwhile moves
+  no other out of the pages (file-t267). The count and the retries are gone. Left open: on MySQL
+  the ordered pages of such an upload still sort (1001 chunks of 64 KiB were read on ly-mysql;
+  with chunks of a mebibyte the sort is expected to fail as above, not tried); it needs the
+  record layer to read a MySQL page from the index or to sort without the unselected fields.
 - **One clock.** `ChunkStore.now()` (optional, `@leyyo/file-chunked` 0.2.7) gives the store's
   clock; `uploader.now()` reads it for every expiry, completion claim, keep time and sweep
   (file-t163). Before, each pod used its own clock.
 - **On the layer only (todo entity-711, 2026-12-02).** `countActive` is the layer's `count` and
   `chunks` reads the links without the bytes with its `find` and `select` on the index `upload`; a
-  chunk read so is removed without its revision (`remove(key)`). The pages carry no order and the
-  links are sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort
-  memory on chunks of a mebibyte (seen again on ly-mysql with ordered pages, 2026-12-02). An upload
-  of up to 1000 chunk records is one read; a larger one is read a page at a time and checked
-  against the layer's `count`, read again up to three times while they differ. The two races of the database are the layer's too: `ensure()` of two
+  chunk read so is removed without its revision (`remove(key)`). The pages carried no order then
+  and the links were sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs
+  out of sort memory on chunks of a mebibyte (seen again on ly-mysql with ordered pages,
+  2026-12-02); since 2026-12-23 only an upload of 1000 chunk records or more is read in ordered
+  pages (above). The two races of the database are the layer's too: `ensure()` of two
   pods at once (PostgreSQL's catalog) runs again (file-t162), and an `insertIfAbsent` stopped by a
   MySQL deadlock reads again. The store reads the record store's collection nowhere.
 - **Chunk size.** A chunk is one record as base64: `maxChunkBytes` fits the largest record of the

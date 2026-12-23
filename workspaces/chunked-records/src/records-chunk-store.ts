@@ -5,6 +5,8 @@ import {
   RecordCollection,
   RecordConflictError,
   StoreMissingError,
+  storeMatcher,
+  type StoreAfter,
   type StoreValue,
   type SystemRecord,
 } from '@leyyo/record';
@@ -33,8 +35,12 @@ import {
 import type { RecordsChunkStore, RecordsChunkStoreOptions } from './types.ts';
 import { uploadValue } from './upload-value.ts';
 
-/** How often the links of a large upload are read while their pages and the count differ. */
-const LINK_TRIES = 3;
+/** The order of the expired uploads: the expiry; the record layer ends it with the upload id. */
+const EXPIRY_ORDER = [{ path: 'expiresAtMs', direction: 'asc' }] as const;
+/** The order of the chunk records of an upload: the index `upload`, then the record key. */
+const LINK_ORDER = [{ path: 'startBytes', direction: 'asc' }] as const;
+/** What is read of a chunk record for its link: everything but the bytes. */
+const LINK_PATHS = ['startBytes', 'sizeBytes', 'nonce', 'prevNonce'];
 
 /**
  * An upload is a record of `uploads` (keyed by its id), each chunk a record of `chunks` with its
@@ -426,59 +432,38 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
    *
    * A completing upload counts once its claim ran out (`canRemoveUpload`, as `removeInactive`
    * checks); the claim is no index field, so the claimed ones are read and passed, a page at a
-   * time. A page goes on after the last expiry read (`expiresAtMs >= last`), never at an offset of
-   * the whole set: an upload another pod finishes meanwhile pulls no later one past the loop. The
-   * layer takes no condition on the key, so the uploads of the last expiry are read again and
-   * dropped by their keys, and the page grows by their count; past the layer's biggest read
-   * (`RECORD_MAX_LIMIT`) the rest of them is stepped over by an offset inside that one expiry,
-   * where alone an upload leaving meanwhile may still hide another until the next sweep.
+   * time. A page goes on after the place of the last upload read (`after` of the record layer: its
+   * expiry, then its id), never at an offset: an upload another pod finishes meanwhile pulls no
+   * later one past the loop, however many uploads expire in one millisecond (file-t265, file-t266).
    */
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
     const size = Math.min(Math.max(1, limit), RECORD_MAX_LIMIT);
-    const query = (state: string, after?: number, count = size, offset = 0) =>
+    const query = (state: string, after?: StoreAfter) =>
       this.uploadRecords.find({
         where: [
           { path: 'state', op: 'eq', values: [state] },
           { path: 'expiresAtMs', op: 'lte', values: [nowMs] },
-          ...(after === undefined
-            ? []
-            : [{ path: 'expiresAtMs', op: 'gte' as const, values: [after] }]),
         ],
-        orderBy: [{ path: 'expiresAtMs', direction: 'asc' }],
-        limit: count,
-        ...(offset === 0 ? {} : { offset }),
+        orderBy: EXPIRY_ORDER,
+        limit: size,
+        ...(after === undefined ? {} : { after }),
       });
     const found = [...(await query('uploading'))];
-    const keys = new Set<string>();
     let removable = 0;
-    let last: number | undefined;
-    // How many of the uploads read hold the last expiry: the next page starts with them.
-    let ties = 0;
+    let after: StoreAfter | undefined;
     while (removable < size) {
-      const count = Math.min(size + ties, RECORD_MAX_LIMIT);
-      const page = await query('completing', last, count, size + ties - count);
-      const before = keys.size;
+      const page = await query('completing', after);
       for (const r of page) {
-        if (keys.has(r.key)) {
-          continue;
-        }
-        keys.add(r.key);
-        const expiry = Number(r.value['expiresAtMs']);
-        ties = expiry === last ? ties + 1 : 1;
-        last = expiry;
         if (removable < size && canRemoveUpload(uploadValue.recordOf(r.value), nowMs, true)) {
           found.push(r);
           removable++;
         }
       }
-      if (page.length < count) {
+      const last = page.at(-1);
+      if (last === undefined || page.length < size) {
         break;
       }
-      if (keys.size === before) {
-        // A full page of uploads read before (their expiry was raised meanwhile): the next page
-        // reads past them, so the loop always ends.
-        ties += size;
-      }
+      after = storeMatcher.position(last, EXPIRY_ORDER);
     }
     return found
       .sort((a, b) => Number(a.value['expiresAtMs']) - Number(b.value['expiresAtMs']))
@@ -488,37 +473,41 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
 
   /**
    * The links of every chunk record of an upload, its losers' included, by start, without the
-   * bytes: the layer's `find` with `select` on the index `upload`; chunks have no TTL. The pages
-   * carry no order: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort memory on
-   * chunks of a mebibyte (seen on ly-mysql, 2026-12-02), so the links are sorted here. An upload
-   * of up to `RECORD_MAX_LIMIT` chunk records is one read; a larger one is read a page at a time
-   * and checked against the layer's `count`, read again up to `LINK_TRIES` times while they differ (a
-   * page without an order may come in another order); a chain that stays incomplete fails in
-   * `chunkChain.of` as a missing chunk.
+   * bytes: the layer's `find` with `select` on the index `upload`; chunks have no TTL. An upload
+   * of fewer than `RECORD_MAX_LIMIT` chunk records is one read without an order, and the links
+   * are sorted here: MySQL sorts the whole rows of an `ORDER BY`, also where an index has the
+   * order, and runs out of sort memory on chunks of a mebibyte (ly-mysql, 2026-12-02 and again
+   * 2026-12-23 with 40 of them). A larger upload is read again in the order of the index
+   * `upload`, a page at a time, each after the place of the last link read (`after` of the
+   * record layer: its start, then its key), so a chunk record removed meanwhile (a loser, a chunk
+   * a kept part covers) moves no other out of the pages (file-t267). On MySQL those ordered pages
+   * need chunks small enough for its sort buffer.
    */
   private async _linksOf(id: string): Promise<ChunkLink[]> {
-    const where = [{ path: 'uploadId', op: 'eq' as const, values: [id] }];
-    const select = ['startBytes', 'sizeBytes', 'nonce', 'prevNonce'];
-    let found = new Map<string, SystemRecord>();
-    for (let attempt = 1; attempt <= LINK_TRIES; attempt++) {
-      found = new Map();
-      for (let offset = 0; ; offset += RECORD_MAX_LIMIT) {
-        const page = await this.chunkRecords.find({
-          where,
-          select,
-          limit: RECORD_MAX_LIMIT,
-          offset,
-        });
-        page.forEach((r) => found.set(r.key, r));
-        if (page.length < RECORD_MAX_LIMIT) {
-          break;
-        }
-      }
-      if (found.size < RECORD_MAX_LIMIT || found.size === (await this.chunkRecords.count(where))) {
-        break;
-      }
+    const query = {
+      where: [{ path: 'uploadId', op: 'eq' as const, values: [id] }],
+      select: LINK_PATHS,
+    };
+    const all = await this.chunkRecords.find({ ...query, limit: RECORD_MAX_LIMIT });
+    if (all.length < RECORD_MAX_LIMIT) {
+      return chunkChain.linksOf(all);
     }
-    return chunkChain.linksOf([...found.values()]);
+    const found: SystemRecord[] = [];
+    let after: StoreAfter | undefined;
+    for (;;) {
+      const page = await this.chunkRecords.find({
+        ...query,
+        orderBy: LINK_ORDER,
+        limit: RECORD_MAX_LIMIT,
+        ...(after === undefined ? {} : { after }),
+      });
+      found.push(...page);
+      const last = page.at(-1);
+      if (last === undefined || page.length < RECORD_MAX_LIMIT) {
+        return chunkChain.linksOf(found);
+      }
+      after = storeMatcher.position(last, LINK_ORDER);
+    }
   }
 
   /** Removes every chunk record of an upload; one that is gone already is fine. */

@@ -90,23 +90,23 @@ as JSON text (a metadata name the client chose never becomes a field name of the
 is `{ uploadId, startBytes, sizeBytes, nonce, prevNonce, data }` with its bytes as base64; a kept
 part is `{ uploadId, partNumber, etag, sizeBytes, endBytes }`.
 
-| `ChunkStore`               | On the records                                                                                                                                                                                                                        |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `open()`                   | `start()` of the three collections: finds the record store; checks its clock and `expire`; makes the collections in development and test and checks that they exist; with `shouldCreateCollections`, `applySchema()` first            |
-| `create`                   | `insertIfAbsent` of the upload id                                                                                                                                                                                                     |
-| `find`                     | `get` of the upload id (a `done` upload past its keep time reads as missing)                                                                                                                                                          |
-| `countActive`              | a count on the index `caller`: `uploading`, not expired                                                                                                                                                                               |
-| `append`                   | a chunk record under a key of its own, then an `update` of the upload at the revision read (offset, expiry, last chunk); a loser of the race removes its chunk and gets `false`                                                       |
-| `claim`                    | an `update` at the revision read: `uploading`, or `completing` with a claim that ran out, becomes `completing` until the given time; a loser gets `false`                                                                             |
-| `renewClaim`               | an `update` at the revision read while the same claim is recorded: the claim moves on; `false` when it is lost                                                                                                                        |
-| `release`, `markAssembled` | an `update` at the revision read, read again after a write between (five times)                                                                                                                                                       |
-| `finish`                   | `done` with `keptUntilMs`, the answer kept; then its chunks and parts go                                                                                                                                                              |
-| `chunks`                   | the links of the chunks (without the bytes), followed back from `lastNonce`, then each chunk by its key, one at a time                                                                                                                |
-| `keepPart`, `parts`        | an insert or an `update` at the revision read of the part; the chunks it covers go; the parts on the index `upload`                                                                                                                   |
-| `remove`                   | the chunks, the parts, then the upload at the revision read                                                                                                                                                                           |
-| `expired`                  | pages on the index `expiry`, ordered by the expiry (the record layer ends the order with the key), each after the last expiry read, never by an offset of the whole set: the `uploading` and `completing` uploads whose expiry passed |
-| `now()`                    | `now()` of the record layer: the store's clock                                                                                                                                                                                        |
-| `purge()`                  | `expire()` of the record layer on `keptUntilMs`: the `done` uploads past their keep time                                                                                                                                              |
+| `ChunkStore`               | On the records                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open()`                   | `start()` of the three collections: finds the record store; checks its clock and `expire`; makes the collections in development and test and checks that they exist; with `shouldCreateCollections`, `applySchema()` first                  |
+| `create`                   | `insertIfAbsent` of the upload id                                                                                                                                                                                                           |
+| `find`                     | `get` of the upload id (a `done` upload past its keep time reads as missing)                                                                                                                                                                |
+| `countActive`              | a count on the index `caller`: `uploading`, not expired                                                                                                                                                                                     |
+| `append`                   | a chunk record under a key of its own, then an `update` of the upload at the revision read (offset, expiry, last chunk); a loser of the race removes its chunk and gets `false`                                                             |
+| `claim`                    | an `update` at the revision read: `uploading`, or `completing` with a claim that ran out, becomes `completing` until the given time; a loser gets `false`                                                                                   |
+| `renewClaim`               | an `update` at the revision read while the same claim is recorded: the claim moves on; `false` when it is lost                                                                                                                              |
+| `release`, `markAssembled` | an `update` at the revision read, read again after a write between (five times)                                                                                                                                                             |
+| `finish`                   | `done` with `keptUntilMs`, the answer kept; then its chunks and parts go                                                                                                                                                                    |
+| `chunks`                   | the links of the chunks (without the bytes), followed back from `lastNonce`, then each chunk by its key, one at a time                                                                                                                      |
+| `keepPart`, `parts`        | an insert or an `update` at the revision read of the part; the chunks it covers go; the parts on the index `upload`                                                                                                                         |
+| `remove`                   | the chunks, the parts, then the upload at the revision read                                                                                                                                                                                 |
+| `expired`                  | pages on the index `expiry`, ordered by the expiry (the record layer ends the order with the key), each after the last upload read (`after` of the layer), never by an offset: the `uploading` and `completing` uploads whose expiry passed |
+| `now()`                    | `now()` of the record layer: the store's clock                                                                                                                                                                                              |
+| `purge()`                  | `expire()` of the record layer on `keptUntilMs`: the `done` uploads past their keep time                                                                                                                                                    |
 
 ## How it works
 
@@ -133,9 +133,12 @@ part is `{ uploadId, partNumber, etag, sizeBytes, endBytes }`.
   again, in the record layer.
 - **On the layer only.** `countActive` is the record layer's `count`; the links of the chunks are
   read with its `find` and `select` (without the bytes), and a chunk read so is removed without its
-  revision. The links are sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and
-  runs out of sort memory on chunks of a mebibyte. An upload of more than 1000 chunk records is
-  read a page at a time and checked against the layer's `count`.
+  revision. An upload of fewer than 1000 chunk records is one read without an order, the links
+  sorted in the process: MySQL sorts the whole rows of an `ORDER BY` and runs out of sort memory
+  on chunks of a mebibyte. A larger upload is read a page at a time in the order of the index
+  `upload`, each page after the last link read (`after` of the layer), so a chunk removed
+  meanwhile moves no other out of the pages; on MySQL keep the chunks of such an upload small
+  (64 KiB ones are read; a mebibyte does not fit its sort buffer).
 
 ## Chunk size
 

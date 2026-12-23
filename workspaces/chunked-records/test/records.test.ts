@@ -104,8 +104,9 @@ describe('the records chunk store', () => {
     store: RecordsChunkStore,
     expiresAtMs: number,
     untilMs: number,
+    id?: string,
   ): Promise<string> => {
-    const upload = recordOf(1_000_000, 0, { expiresAtMs });
+    const upload = recordOf(1_000_000, 0, { expiresAtMs, ...(id === undefined ? {} : { id }) });
     await store.create(upload);
     assert.equal(await store.claim(upload.id, expiresAtMs - 10, untilMs, 'pod-a'), true);
     return upload.id;
@@ -138,34 +139,81 @@ describe('the records chunk store', () => {
     }
   });
 
-  test('[file-t266] abandoned completions behind more live claims of one expiry than one read takes are still listed, each once', async () => {
+  test('[file-t266] completions of one expiry, more of them than one read takes, are each read once while one read before leaves, and the abandoned ones behind are listed', async () => {
     const store = await opened(await memoryRecordStore());
     const now = 2_000_000;
-    for (let index = 0; index < 1100; index++) {
-      await completing(store, 1_000_001, now + 1000);
+    // 1002 completions that expired in one millisecond: their order is the upload id alone. The
+    // first 1000 have a live claim; the last two are abandoned.
+    const ids = Array.from({ length: 1002 }, (_, index) => `u-${String(index).padStart(4, '0')}`);
+    for (const [index, id] of ids.entries()) {
+      await completing(store, 1_000_001, index < 1000 ? now + 1000 : now - 1, id);
     }
-    const abandoned = [
-      await completing(store, 1_000_001, now - 1),
-      await completing(store, 1_000_002, now - 1),
-    ];
-    const limits: (readonly [number, number])[] = [];
+    const read: string[] = [];
     const find = store.uploadRecords.find.bind(store.uploadRecords);
-    const spy = vi.spyOn(store.uploadRecords, 'find').mockImplementation((query) => {
-      limits.push([query.limit, query.offset ?? 0]);
-      return find(query);
+    let reads = 0;
+    const spy = vi.spyOn(store.uploadRecords, 'find').mockImplementation(async (query) => {
+      const page = await find(query);
+      reads++;
+      read.push(...page.map((r) => r.key));
+      // After the first page of the completing ones: another pod finishes the first of them.
+      if (reads === 2) {
+        await store.settleCompletion(ids[0] ?? '', 'pod-a', {
+          kind: 'finish',
+          expiresAtMs: now + 5000,
+        });
+      }
+      return page;
     });
     try {
-      assert.deepEqual([...(await store.expired(now, 400))].sort(), [...abandoned].sort());
+      assert.deepEqual([...(await store.expired(now, 1000))].sort(), ids.slice(1000));
     } finally {
       spy.mockRestore();
     }
-    // The uploading ones, then the completing ones: the page grows by the uploads of the last
-    // expiry, up to the layer's biggest read, then steps inside that expiry.
-    assert.deepEqual(limits, [
-      [400, 0],
-      [400, 0],
-      [800, 0],
-      [1000, 200],
+    assert.deepEqual([...read].sort(), ids);
+  });
+
+  test('[file-t267] an upload of more chunk records than one read takes is read whole while a chunk record read before is removed between two pages', async () => {
+    const store = await opened(await memoryRecordStore());
+    const now = Date.now();
+    const record = recordOf(now, 1100);
+    await store.create(record);
+    // A loser's chunk at the first offset, then 1100 chunks of one byte: 1101 chunk records.
+    const loser = `${record.id}.${'0'.padStart(16, '0')}.-loser`;
+    await store.chunkRecords.insertIfAbsent(loser, {
+      uploadId: record.id,
+      startBytes: 0,
+      sizeBytes: 1,
+      nonce: '-loser',
+      data: Buffer.from('z').toString('base64'),
+    });
+    let text = '';
+    for (let index = 0; index < 1100; index++) {
+      const letter = String.fromCharCode(97 + (index % 26));
+      assert.equal(await store.append(record.id, writeOf(index, letter, now + 60_000)), true);
+      text += letter;
+    }
+    const queries: (readonly [boolean, number | undefined, boolean])[] = [];
+    const find = store.chunkRecords.find.bind(store.chunkRecords);
+    const spy = vi.spyOn(store.chunkRecords, 'find').mockImplementation(async (query) => {
+      const page = await find(query);
+      queries.push([query.after !== undefined, query.offset, query.orderBy !== undefined]);
+      // After the first ordered page (the read before it found the upload too large for one).
+      if (queries.length === 2) {
+        await store.chunkRecords.remove(loser);
+      }
+      return page;
+    });
+    try {
+      assert.equal(await textOf(store.chunks(record.id)), text);
+    } finally {
+      spy.mockRestore();
+    }
+    // One read without an order, then two ordered pages, the second after the place of the last
+    // link of the first; no offset.
+    assert.deepEqual(queries, [
+      [false, undefined, false],
+      [false, undefined, true],
+      [true, undefined, true],
     ]);
   });
 
