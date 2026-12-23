@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.12 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 2.0.11 (2026-12-11)
 
 file-mono: raise the floors the publish asked for

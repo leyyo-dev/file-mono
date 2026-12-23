@@ -58,6 +58,10 @@ from leyyo/bucket-mono, where they were made.
 - Servers of the leyyo catalog run when their keys are set: `SQL_POSTGRES_*` (ly-postgres),
   `SQL_MYSQL_*` (ly-mysql), `DOCUMENT_MONGODB_*` (ly-mongo) and `DOCUMENT_COUCHBASE_*`
   (ly-couchbase) for the records store, `BUCKET_MINIO_*` (ly-minio) for a target bucket.
+  Such a suite names what it runs against with `vitestKit.useRealRun(...)` of `@leyyo/test`; a
+  full run with the server keys and `LEYYO_REAL_RUNS=1` (`LEYYO_REAL_RUNS=1 npm test`) records it
+  in `docs/real-runs.json`. Never record with a filter (`-t`, one file), never write a line by
+  hand.
 - Test runs are quiet: test workers write nothing to stdout (`vitest.setup.ts`).
 
 ## Before committing

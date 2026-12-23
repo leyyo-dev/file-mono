@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.26 (2026-12-23)
+
+tests: suites against real servers record their run with vitestKit.useRealRun (site-33)
+
 ## 0.2.25 (2026-12-17)
 
 Chunk routes take their chunk size as body limit; tus OPTIONS answered (file-254)
