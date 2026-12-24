@@ -115,6 +115,8 @@ export class ChunkedUploader {
   private _hook: FileHook | undefined;
   private _stopSweeps: StopWork | undefined;
   private _isOpen = false;
+  /** The open that runs, shared by everyone who asks for it meanwhile. */
+  private _opening: Promise<void> | undefined;
 
   /** @internal */
   protected constructor(parts: UploaderParts) {
@@ -233,14 +235,15 @@ export class ChunkedUploader {
     return uploadEvents.on(this, event, listener);
   }
 
-  /** Whether `open` ran. */
+  /** Whether `open` ran to its end. */
   get isOpen(): boolean {
     return this._isOpen;
   }
 
   /**
    * Resolves the target bucket, checks a memory store against the environment, opens the store,
-   * removes what expired and starts the timer of the sweep. A second call does nothing.
+   * removes what expired and starts the timer of the sweep. A second call does nothing; one made
+   * while an open runs waits for that one. After a failed open the next call opens again.
    * @throws {DeveloperError} `leyyo.file.chunked.store-unknown`,
    * `leyyo.file.chunked.memory-refused`, `leyyo.file.chunked.bucket-not-found`,
    * `leyyo.file.chunked.bucket-wrong-kind`, `leyyo.file.chunked.bucket-missing`,
@@ -251,6 +254,14 @@ export class ChunkedUploader {
     if (this._isOpen) {
       return;
     }
+    this._opening ??= this._open().finally(() => {
+      this._opening = undefined;
+    });
+    await this._opening;
+  }
+
+  /** The work of `open`. */
+  private async _open(): Promise<void> {
     if (this._targetRef !== undefined) {
       this._target = await this._resolveTarget(this._targetRef);
     }
@@ -275,7 +286,6 @@ export class ChunkedUploader {
       );
     }
     await this.store.open();
-    this._isOpen = true;
     // The temp files a crashed process of this pod left (`uploadFiles.sweep`, once per folder).
     await uploadFiles.sweep(this.settings.tempDir);
     await this.sweep();
@@ -292,14 +302,17 @@ export class ChunkedUploader {
         { isPending: true },
       );
     }
+    this._isOpen = true;
   }
 
-  /** Stops the loop of the sweep. */
-  close(): Promise<void> {
+  /** Stops the loop of the sweep, after an open that still runs ended, so none starts later. */
+  async close(): Promise<void> {
+    if (this._opening !== undefined) {
+      await this._opening.catch(() => undefined);
+    }
     this._stopSweeps?.();
     this._stopSweeps = undefined;
     this._isOpen = false;
-    return Promise.resolve();
   }
 
   /**
@@ -618,8 +631,10 @@ export interface ChunkedUploaderPool {
    * hook ran, so an uploader that cannot open (its store, its target, a refused memory store) stops
    * the start there, as in `start`. An uploader attached after it (while the application runs) is
    * opened at once too; its failure is logged as an error and never thrown into the caller of
-   * `attach()`, and its routes answer `leyyo.file.chunked.not-open` or the store's own error.
-   * @throws {unknown} what the open of such an uploader threw.
+   * `attach()`. A call of its routes waits for the open and fails with its error; the call after it
+   * opens again. The routes of a class loaded since `start` are checked here too; one loaded
+   * later (a `@Lazy()` controller) is checked at its first call.
+   * @throws {unknown} what the open of such an uploader threw, and the errors of the route checks.
    */
   startLate(): Promise<void>;
   /** Stops the sweeps, after the opens still running ended. */
@@ -647,12 +662,23 @@ interface ChunkedUploaderPoolLeyyo {
   add(uploader: ChunkedUploader): void;
   /** Adds a check that runs at `start`, after the setups (the routes of `@ChunkedUpload`). */
   onStart(check: () => void): void;
+  /** Runs a check of `onStart` unless it passed: a route of a class loaded after the start. */
+  checkOnce(check: () => void): void;
+  /**
+   * What a call of a route waits for: the open of an uploader attached after `start`, begun again
+   * when it failed; `undefined` for an open one, and for one no start opened.
+   */
+  opening(uploader: ChunkedUploader): Promise<void> | undefined;
 }
 
 class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
   private readonly _uploaders = new Map<string, ChunkedUploader>();
   private readonly _setups: ChunkedUploaderSetup[] = [];
   private readonly _checks: (() => void)[] = [];
+  /** The checks that passed. */
+  private readonly _passed = new Set<() => void>();
+  /** The uploaders attached after `start` whose open has not succeeded yet. */
+  private readonly _late = new Set<ChunkedUploader>();
   private _view: ChunkedUploaderPoolLeyyo | undefined;
   /** Between `start` and `stop`: an uploader attached meanwhile is opened as it is attached. */
   private _isOpening = false;
@@ -670,6 +696,10 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
       onStart: (check) => {
         this._checks.push(check);
       },
+      checkOnce: (check) => {
+        this._checkOnce(check);
+      },
+      opening: (uploader) => (this._late.has(uploader) ? this._open(uploader) : undefined),
     };
     return this._view;
   }
@@ -711,9 +741,10 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
         },
       );
     }
-    for (const check of this._checks) {
-      check();
-    }
+    this._passed.clear();
+    this._checks.forEach((check) => {
+      this._checkOnce(check);
+    });
     // The list of this start: what is attached from here on opens by itself (`_openLate`).
     const uploaders = [...this._uploaders.values()];
     this._watch.begin();
@@ -725,11 +756,16 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
 
   async startLate(): Promise<void> {
     await this._watch.settle();
+    // The routes of the classes loaded since `start`.
+    this._checks.forEach((check) => {
+      this._checkOnce(check);
+    });
   }
 
   async stop(): Promise<void> {
     // An uploader attached from here on waits for the next start.
     this._isOpening = false;
+    this._late.clear();
     // An open still running ends first, so no sweep starts after the stop.
     await this._watch.pending();
     this._watch.unwatch();
@@ -745,6 +781,8 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
     this._uploaders.clear();
     this._setups.length = 0;
     this._checks.length = 0;
+    this._passed.clear();
+    this._late.clear();
     this._isOpening = false;
     this._watch.$testReset();
     chunkStores.$testReset();
@@ -757,14 +795,27 @@ class ChunkedUploaderPoolImpl implements ChunkedUploaderPool {
    * `attach()`.
    */
   private _openLate(uploader: ChunkedUploader): void {
-    // Begun before `attach()` returns; what `open` throws at once rejects it like a failed open.
-    const opening = (async (): Promise<void> => uploader.open())();
-    this._watch.late(opening, (e) => {
+    // Begun before `attach()` returns; a call of its routes waits for it (`$leyyo.opening`).
+    this._late.add(uploader);
+    this._watch.late(this._open(uploader), (e) => {
       log.error('a chunked uploader attached after the start failed to open', e, {
         uploader: uploader.name,
         store: uploader.storeName,
       });
     });
+  }
+
+  /** Opens a late uploader; once it is open no call waits any more. */
+  private async _open(uploader: ChunkedUploader): Promise<void> {
+    await uploader.open();
+    this._late.delete(uploader);
+  }
+
+  private _checkOnce(check: () => void): void {
+    if (!this._passed.has(check)) {
+      check();
+      this._passed.add(check);
+    }
   }
 
   private _add(uploader: ChunkedUploader): void {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 (2026-12-24)
+
+uploads: a call waits for the opening of a late uploader and a failed one is tried again; routes loaded later are checked at their first call (record-39)
+
 ## 0.1.13 (2026-12-23)
 
 tests: suites against real servers record their run with vitestKit.useRealRun (site-33)

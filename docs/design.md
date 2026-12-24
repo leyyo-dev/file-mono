@@ -638,13 +638,27 @@ failed to open` in the log afterwards; the drain waits for an open still running
     call of an uploader that never opened.
 - **`DirectUploadHost`** (`@leyyo/file-direct`, ready) opens nothing: it checks the routes of
   `@DirectUpload` (the bucket signs links, the hook is attached). A hook or a bucket missing at
-  that moment stops the start, so neither can come late; nothing changed.
+  that moment stops the start, so neither can come late.
+- **A call while a late uploader opens** (2026-12-24, decided by proposal (2026-12-24)), as the
+  engine of leyyo/flow-mono does: a call of a route waits for the open of its uploader
+  (`$leyyo.opening`; nothing for an open one, and nothing for one no start opened, which stays
+  `leyyo.file.chunked.not-open`). A failed open fails the calls that waited with its error (503
+  when the store is unavailable), and the next call opens again, one open for the calls of one
+  moment. `OPTIONS` needs no store and does not wait. `isOpen` is now set once the whole open
+  ended: before, a first sweep that failed left an uploader that counted as open and had no timer.
+  `close` waits for an open still running (file-t281).
+- **A class loaded after the start** (2026-12-24, decided by proposal (2026-12-24)): the classes
+  of `@Lazy()` controllers are imported at their first call, so their `@ChunkedUpload` and
+  `@DirectUpload` routes were never checked. A route is checked once: at the start; at verify for a
+  class loaded in a later ready hook (a wrong one stops the start); else at its first call, which
+  fails with the same developer error until the setup is right. Not as the decorator runs: the
+  uploader, the bucket or the hook may be attached a line later, and a throw there would break the
+  import instead of the one route (file-t281, file-t282).
 
-Kept as limits: a class with `@ChunkedUpload` or `@DirectUpload` loaded while the application
-runs gets no start check (the checks are the decorated classes of the start); a `FileHookSetup`
-made after the start and left without `.attach()` is never attached (the start attaches what was
-left, once); a call that uses an uploader in the same turn as its late attach does not wait for
-the opening (`leyyo.file.chunked.not-open` for its target or hook).
+Kept as limits: a `FileHookSetup` made after the start and left without `.attach()` is never
+attached (the start attaches what was left, once); a call that uses a file hook in the same turn as
+its late attach does not wait for the hook's own `open` (`save` is the SDK's, so nothing of leyyo
+stands in front of it).
 
 ### Uploads
 

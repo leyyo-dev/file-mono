@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.31 (2026-12-24)
+
+uploads: a call waits for the opening of a late uploader and a failed one is tried again; routes loaded later are checked at their first call (record-39)
+
 ## 0.2.30 (2026-12-24)
 
 one part buffer per upload on bucket 2.0.50; file hooks and chunked uploaders attached late are opened (file-236, record-39)

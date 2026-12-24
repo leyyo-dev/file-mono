@@ -88,6 +88,11 @@ loop.enable();
 const address = node.native.address();
 process.send?.({ port: typeof address === 'object' && address !== null ? address.port : 0 });
 
+// A bench that is killed closes the channel: without this the server lived on for hours.
+process.once('disconnect', () => {
+  process.exit(0);
+});
+
 process.on('message', (message: unknown) => {
   if (message === 'mark') {
     // What the process used so far, and how late its event loop ran since the last mark.

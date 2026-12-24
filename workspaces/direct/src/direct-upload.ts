@@ -165,25 +165,57 @@ export interface DirectUploads {
    * `leyyo.file.hook.not-found`.
    */
   check(): void;
+  /**
+   * Checks the routes not checked yet: those of a class loaded in a ready hook after `check` ran.
+   * `DirectUploadHost` runs it at `verify`; a route of a class loaded while the application runs
+   * (a `@Lazy()` controller) is checked at its first call.
+   * @throws {DeveloperError} like `check`.
+   */
+  checkLate(): void;
   /** Only for tests: forgets the routes. */
   $testReset(): void;
   /**
    * Members only this package uses.
    * @internal
    */
-  readonly $leyyo: { add(route: DirectRoute): void };
+  readonly $leyyo: {
+    add(route: DirectRoute): void;
+    /** Checks a route unless it passed already. */
+    checkOnce(route: DirectRoute): void;
+  };
 }
 
 class DirectUploadsImpl implements DirectUploads {
   private readonly _routes: DirectRoute[] = [];
+  /** The routes that passed. */
+  private readonly _passed = new Set<DirectRoute>();
   readonly $leyyo = {
     add: (route: DirectRoute): void => {
       this._routes.push(route);
     },
+    checkOnce: (route: DirectRoute): void => {
+      this._checkOnce(route);
+    },
   };
 
   check(): void {
-    for (const route of this._routes) {
+    this._passed.clear();
+    this.checkLate();
+  }
+
+  checkLate(): void {
+    this._routes.forEach((r) => {
+      this._checkOnce(r);
+    });
+  }
+
+  $testReset(): void {
+    this._routes.length = 0;
+    this._passed.clear();
+  }
+
+  private _checkOnce(route: DirectRoute): void {
+    if (!this._passed.has(route)) {
       const bucket = buckets.get(route.options.bucket);
       if (!bucket.hasLinks) {
         throw new DeveloperError(
@@ -200,11 +232,8 @@ class DirectUploadsImpl implements DirectUploads {
       if (route.options.hook !== undefined) {
         fileHooks.get(route.options.hook);
       }
+      this._passed.add(route);
     }
-  }
-
-  $testReset(): void {
-    this._routes.length = 0;
   }
 }
 
@@ -218,8 +247,11 @@ testResets.register('leyyo.file.direct.routes', () => {
 const def = defineInterceptor<DirectRoute>({
   fqn: FQN.of('DirectUpload'),
   contexts: ['http'],
-  callback: (ctx: HandlerContext, route: DirectRoute, call: () => Promise<unknown>) =>
-    directFlow.run(ctx, route, call),
+  callback: async (ctx: HandlerContext, route: DirectRoute, call: () => Promise<unknown>) => {
+    // Checked at the start already, unless the class was loaded later (a `@Lazy()` controller).
+    directUploads.$leyyo.checkOnce(route);
+    return directFlow.run(ctx, route, call);
+  },
 });
 
 /**

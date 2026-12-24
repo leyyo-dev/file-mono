@@ -102,6 +102,8 @@ export interface ChunkedRoute {
   readonly owner: (ctx: HandlerContext) => string | undefined;
   /** For messages: the member, until the first call names the class too. */
   readonly member: string;
+  /** Checks the route: at the start, or at the first call of a class loaded later. */
+  readonly check: () => void;
 }
 
 /** The `sub` claim of the caller, the default owner. */
@@ -164,7 +166,8 @@ const def = defineInterceptor<ChunkedRoute>({
 });
 
 /**
- * Checks a route at the start: its uploader exists, its chunk fits the store, and its form fits
+ * Checks a route at the start, or at its first call when its class was loaded later (a `@Lazy()`
+ * controller): its uploader exists, its chunk fits the store, and its form fits
  * the uploader. The body limit of the HTTP server is not checked: the routes read their bodies
  * within `@BodyLimit(chunkSizeBytes)`, which replaces the server's limits for them (file-254).
  */
@@ -261,13 +264,14 @@ export const ChunkedUpload = def.factory((options: ChunkedUploadOptions): Univer
       maxSizeBytes: options.maxSizeBytes ?? CHUNKED_MAX_SIZE_BYTES,
       owner: options.owner ?? ownerOfClaims,
       member: String(context.name),
+      check: () => {
+        checkAtStart(route);
+      },
     };
     for (const part of parts) {
       part(value, context);
     }
     def.decorate(route)(value, context);
-    chunkedUploaders.$leyyo.onStart(() => {
-      checkAtStart(route);
-    });
+    chunkedUploaders.$leyyo.onStart(route.check);
   };
 });

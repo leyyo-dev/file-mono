@@ -299,9 +299,9 @@ a running sweep is deferred work, so the stop of the application waits for it be
 closes. An uploader attached after the host's ready hook (inside a later ready hook, or while the
 application runs) is opened as it is attached, with its store and its sweep: inside the start one
 that cannot open stops the start (at verify); once the application runs its failure is logged as
-an error and never thrown into the `.attach()` (file-t280). A call in the same turn as such an
-attach does not wait for the opening, and a class with `@ChunkedUpload` loaded while the
-application runs gets no start check. Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
+an error and never thrown into the `.attach()` (file-t280). A call of its routes waits for the
+opening and fails with its error; the next call opens it again. The routes of a class loaded after
+the start (a `@Lazy()` controller) get the checks of the start at their first call (file-t281). Times come from `uploader.now()`: the store's clock when it has one (`ChunkStore.now`, as
 the records store does), so every pod judges expiries and completion claims by one clock.
 
 A graceful stop keeps the chunks that were arriving (file-233). The drain of `ChunkedUploadHost`

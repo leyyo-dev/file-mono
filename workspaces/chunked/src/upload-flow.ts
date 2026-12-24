@@ -129,6 +129,8 @@ class UploadFlow {
     route: ChunkedRoute,
     handler: () => Promise<unknown>,
   ): Promise<unknown> {
+    // Checked at the start already, unless the class was loaded later (a `@Lazy()` controller).
+    chunkedUploaders.$leyyo.checkOnce(route.check);
     const call = this._callOf(ctx, route, handler);
     call.response.setHeader('Tus-Resumable', TUS_VERSION);
     try {
@@ -137,6 +139,11 @@ class UploadFlow {
         return this._options(call);
       }
       this._checkVersion(call.request);
+      // An uploader attached while the application runs may still open (record-39).
+      const opening = chunkedUploaders.$leyyo.opening(call.uploader);
+      if (opening !== undefined) {
+        await opening;
+      }
       switch (call.request.method) {
         case 'POST':
           return await this._create(call);

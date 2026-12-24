@@ -100,7 +100,9 @@ class VideoController {
   the media type, and the completion refuses and deletes an object over `maxSizeBytes` or against
   the declared rules, as on every driver.
 - `DirectUploadHost` checks at the start that every route's bucket signs links and its hook is
-  attached; a test calls `directUploads.check()`.
+  attached; a test calls `directUploads.check()`. A route of a class loaded after the start (a
+  `@Lazy()` controller) is checked at its first call, which fails with the same developer error
+  until the setup is right (file-t282).
 
 ## Errors
 

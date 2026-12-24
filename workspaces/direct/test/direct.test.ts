@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { config, DeveloperError, Field, Output, provider } from '@leyyo/core';
+import { config, DeveloperError, Field, logger, Output, provider } from '@leyyo/core';
 import { testMatch, testTool } from '@leyyo/core/testing';
 import { buckets } from '@leyyo/bucket';
 import { BucketFs, type BucketFsOptions } from '@leyyo/bucket-fs';
@@ -335,6 +335,41 @@ describe('@DirectUpload', () => {
         directUploads.check();
       },
       (e: unknown) => e instanceof DeveloperError && e.message.includes('signs no links'),
+    );
+  });
+
+  test('[file-t282] a route of a class loaded after the start is checked at its first call: a bucket that signs no links is refused with leyyo.file.direct.no-links', async () => {
+    const plain = BucketFs.create('plain')
+      .configure({ name: 'plain', root, shouldCreate: true })
+      .attach();
+    await plain.connect();
+    await httpServer.close();
+    httpServer.$testReset();
+    provider.$testClear('http-server');
+    // Loaded after `check`, as the class of a `@Lazy()` controller is.
+    @Controller({ path: '/late' })
+    class LateController {
+      @DirectUpload({ bucket: 'plain' })
+      @Output('unknown')
+      uploaded(file: DirectFile): Promise<{ key: string }> {
+        return Promise.resolve({ key: file.key });
+      }
+    }
+    const server = NodeHttpProvider.create().http({ port: 0, host: '127.0.0.1' }).attach();
+    httpServer.mount({ controllers: [LateController] });
+    const address = await server.listen();
+    base = `http://127.0.0.1:${String(address.port)}/late`;
+    const lines = logger.$testCapture();
+    const res = await sign('', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length });
+    await res.arrayBuffer();
+    assert.equal(res.status, 500);
+    assert.ok(lines.some((l) => JSON.stringify(l).includes('leyyo.file.direct.no-links')));
+    // The one of a later ready hook is refused at verify.
+    assert.equal(
+      testTool.codeOf(() => {
+        directUploads.checkLate();
+      }),
+      'leyyo.file.direct.no-links',
     );
   });
 });
