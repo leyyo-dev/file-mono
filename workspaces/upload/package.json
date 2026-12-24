@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-upload",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Validators of uploaded files for the Leyyo platform: file names, allowed and banned media types, image dimensions",
   "keywords": [
     "leyyo",

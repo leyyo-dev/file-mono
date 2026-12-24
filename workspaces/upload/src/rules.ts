@@ -160,7 +160,7 @@ function sizeOf(value: unknown): number | undefined {
  * pixels and a ratio (width / height) with its tolerance (1% by default). A limit whose size is
  * missing fails.
  */
-export const ImageDimensions = defineValidator<ImageDimensionsOptions>({
+export const ImageDimensions = defineValidator<ImageDimensionsOptions, 'field' | 'class'>({
   fqn: IMAGE_DIMENSIONS,
   targets: ['field', 'class'],
   validate: (options) => {
