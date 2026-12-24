@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 (2026-12-24)
+
+floors raised
+
 ## 0.1.15 (2026-12-24)
 
 chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)
