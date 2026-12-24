@@ -97,4 +97,42 @@ describe('a file hook attached after the bootstrap hook of the host (record-39)'
     testMatch.like(error.params, { stage: 'verify', target: 'FileHookHost', member: 'startLate' });
     assert.ok(error.$causes[0] instanceof ServiceUnavailableError, String(error.$causes[0]));
   });
+
+  test('[file-t283] opened() waits for a hook that still opens and gives its error to who waited; get() does not wait', async () => {
+    seen.calls = [];
+    seen.failure = undefined;
+    steps.ready = () => undefined;
+    const lifecycle = testTool.lifecycle([FileHookHost, AppSetup]);
+    await lifecycle.start();
+    const lines = logger.$testCapture();
+    try {
+      let isOpen = false;
+      class SlowHook extends TracedHook {
+        static override create(name?: string): FileHookSetup<SlowHook> {
+          return new FileHookSetup(name, (n) => new SlowHook(n));
+        }
+
+        override async open(): Promise<void> {
+          await super.open();
+          isOpen = true;
+        }
+      }
+      SlowHook.create('slow').attach();
+      assert.equal(fileHooks.get('slow').name, 'slow');
+      assert.equal(isOpen, false);
+      assert.equal((await fileHooks.opened('slow')).name, 'slow');
+      assert.equal(isOpen, true);
+      // The failure is the waiter's too; a later call goes to the hook.
+      const failure = new ServiceUnavailableError({ hook: 'down' });
+      seen.failure = failure;
+      attach('down');
+      assert.equal(await testTool.rejectionOf(fileHooks.opened('down')), failure);
+      assert.equal((await fileHooks.opened('down')).name, 'down');
+      assert.equal(lines.filter((l) => l.level === 'error').length, 1);
+      await assert.rejects(fileHooks.opened('none'), { message: /No file hook is named "none"/ });
+    } finally {
+      seen.failure = undefined;
+      await lifecycle.stop();
+    }
+  });
 });

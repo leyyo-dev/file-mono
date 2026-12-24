@@ -385,7 +385,8 @@ export class ChunkedUploader {
           },
         );
       }
-      return found;
+      // One attached a line earlier may still open.
+      return loaded.fileHooks.opened(ref);
     }
     const value: unknown = ref instanceof Token ? container.get(ref) : ref;
     if (!(value instanceof loaded.FileHook)) {

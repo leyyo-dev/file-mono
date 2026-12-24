@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.32 (2026-12-24)
+
+fileHooks.opened: a hook attached a moment ago is used once it is open (file-t283)
+
 ## 0.2.31 (2026-12-24)
 
 uploads: a call waits for the opening of a late uploader and a failed one is tried again; routes loaded later are checked at their first call (record-39)

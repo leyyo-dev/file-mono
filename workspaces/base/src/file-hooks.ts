@@ -27,6 +27,14 @@ export interface FileHookPool {
   get(name?: string): FileHook;
   /** The hook of the name, or `undefined`. */
   find(name?: string): FileHook | undefined;
+  /**
+   * The hook of the name, ready to be called: like `get`, and when the hook was attached after the
+   * start and still opens, once it is open. `get` followed by a call in the same turn as such an
+   * attach reaches a hook that has not opened yet.
+   * @throws {DeveloperError} `leyyo.file.hook.not-found` when there is none.
+   * @throws {unknown} what the open threw, for who waited for it.
+   */
+  opened(name?: string): Promise<FileHook>;
   /** Every hook, in the order they were attached. */
   list(): FileHook[];
   /**
@@ -77,6 +85,8 @@ class FileHookPoolImpl implements FileHookPool {
   private _isOpening = false;
   /** The opens of the hooks attached since `start` (`createAttachWatch` of `@leyyo/core`). */
   private readonly _watch: AttachWatch<FileHook> = createAttachWatch<FileHook>();
+  /** The opens that still run, of the hooks attached since `start`. */
+  private readonly _running = new Map<FileHook, Promise<void>>();
 
   get $leyyo(): FileHookPoolLeyyo {
     this._view ??= {
@@ -104,6 +114,12 @@ class FileHookPoolImpl implements FileHookPool {
 
   find(name: string = DEFAULT_NAME): FileHook | undefined {
     return this._hooks.get(name);
+  }
+
+  async opened(name?: string): Promise<FileHook> {
+    const hook = this.get(name);
+    await this._running.get(hook);
+    return hook;
   }
 
   list(): FileHook[] {
@@ -149,6 +165,7 @@ class FileHookPoolImpl implements FileHookPool {
     this._hooks.clear();
     this._setups.length = 0;
     this._isOpening = false;
+    this._running.clear();
     this._watch.$testReset();
   }
 
@@ -159,6 +176,11 @@ class FileHookPoolImpl implements FileHookPool {
   private _openLate(hook: FileHook): void {
     // Begun before `attach()` returns; what `open` throws at once rejects it like a failed open.
     const opening = (async (): Promise<void> => hook.open())();
+    this._running.set(hook, opening);
+    const ended = (): void => {
+      this._running.delete(hook);
+    };
+    opening.then(ended, ended);
     this._watch.late(opening, (e) => {
       log.error('a file hook attached after the start failed to open', e, { hook: hook.name });
     });

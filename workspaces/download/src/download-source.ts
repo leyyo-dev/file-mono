@@ -84,7 +84,7 @@ class DownloadSourcesImpl implements DownloadSources {
     const byId = new Map<string, FileLookup>();
     let hook: FileHook | undefined;
     if (ids.length > 0) {
-      hook = fileHooks.get(places.hook);
+      hook = await fileHooks.opened(places.hook);
       for (const lookup of await hook.lookups([...new Set(ids)])) {
         byId.set(lookup.id, lookup);
       }

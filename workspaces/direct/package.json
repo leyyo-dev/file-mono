@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-direct",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Uploads straight to the bucket on routes of @leyyo/server: @DirectUpload hands out a presigned put link and takes the object at the end (rules, probe, the file hook)",
   "keywords": [
     "leyyo",
@@ -62,7 +62,7 @@
     "@leyyo/common-http": "^2.0.57",
     "@leyyo/server": "^2.0.42",
     "@leyyo/bucket": "^2.0.21",
-    "@leyyo/file": "^0.1.2",
+    "@leyyo/file": "^0.1.8",
     "@leyyo/file-upload": "^0.1.0",
     "@leyyo/file-probe": "^0.1.3",
     "@leyyo/file-types": "^0.1.2"

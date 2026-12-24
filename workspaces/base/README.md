@@ -87,7 +87,8 @@ if (hook.hasContent) {
 | `replace(id, content, input)` (`hasReplace`) | optional: new bytes under the id, at the `version` read                                                 |
 | `open()`, `close()`                          | the lifecycle calls them (`FileHookHost`)                                                               |
 
-- `fileHooks`: the pool by name, `main` by default (`get`, `find`, `list`); a setup left without
+- `fileHooks`: the pool by name, `main` by default (`get`, `find`, `list`; `await fileHooks.opened()` waits for
+  one attached a moment ago while the application runs); a setup left without
   `.attach()` is attached at bootstrap. Names are kebab-case and unique.
 - `FileHookHost` opens every hook at bootstrap and closes them at shutdown. A hook attached after
   that (inside a ready hook, or while the application runs) is opened as it is attached: inside

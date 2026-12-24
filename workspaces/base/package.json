@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "The file hook of the Leyyo platform: the port an outside file service implements and an SDK attaches, which Leyyo calls to save, claim, release and read files",
   "keywords": [
     "leyyo",

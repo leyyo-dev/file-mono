@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-chunked",
-  "version": "0.2.31",
+  "version": "0.2.32",
   "description": "Chunked, resumable uploads on routes of @leyyo/server by the tus protocol 1.0: @ChunkedUpload, sessions and chunks in a database, the finished file in a bucket, in memory or in a temp file",
   "keywords": [
     "leyyo",
@@ -70,7 +70,7 @@
     "@leyyo/file-upload": "^0.1.0",
     "@leyyo/file-probe": "^0.1.3",
     "@leyyo/bucket": "^2.0.50",
-    "@leyyo/file": "^0.1.2"
+    "@leyyo/file": "^0.1.8"
   },
   "peerDependenciesMeta": {
     "@leyyo/bucket": {

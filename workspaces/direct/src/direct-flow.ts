@@ -376,7 +376,8 @@ class DirectFlow {
       [Symbol.asyncIterator]: () => this._stream(bucket, key),
     };
     const { ruleId } = route.options;
-    return fileHooks.get(route.options.hook).save(content, {
+    const hook = await fileHooks.opened(route.options.hook);
+    return hook.save(content, {
       name: ref.name,
       mimeType,
       sizeBytes,

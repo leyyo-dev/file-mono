@@ -656,9 +656,13 @@ failed to open` in the log afterwards; the drain waits for an open still running
   import instead of the one route (file-t281, file-t282).
 
 Kept as limits: a `FileHookSetup` made after the start and left without `.attach()` is never
-attached (the start attaches what was left, once); a call that uses a file hook in the same turn as
-its late attach does not wait for the hook's own `open` (`save` is the SDK's, so nothing of leyyo
-stands in front of it).
+attached (the start attaches what was left, once).
+
+- **A call of a hook that still opens** (2026-12-24): `fileHooks.opened(name)` is `get` once the
+  open of a late hook ended; the direct uploads, the downloads and the chunked uploaders take their
+  hook through it. Who waits for an open that fails gets its error; a later call goes to the hook,
+  whose own errors say what is wrong (its open is not tried again: `open` is the SDK's). `get` never
+  waits (file-t283).
 
 ### Uploads
 
