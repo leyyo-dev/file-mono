@@ -86,7 +86,7 @@ from leyyo/bucket-mono, where they were made.
   the built packages (`npm run build` first) as an application in a process of its own
   (`bench/fixtures/serve.ts`, bundled below `node_modules/.cache`), so the processor time is the
   server's alone, every thread of it. A change of the path of a chunk (`uploadFlow._write`,
-  `partCutter`, `appendStream` and `read` of a store) is measured with it before and after, back
+  `directParts`, `partCutter`, `appendStream`, `appendPart` and `read` of a store) is measured with it before and after, back
   to back, several times: other work on the machine moves a run by 10 %.
 
 ## Before committing

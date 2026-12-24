@@ -64,6 +64,8 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
     `minPartBytes`, 5 MiB at least (Azure and GCS take 1 byte, which would be millions of parts),
     larger when `maxParts` parts of it would not hold the file, in whole MiB. A file of one part
     or less, or a size over `maxPartBytes`, takes the old path (the chunks put together at the end).
+  - Since 2026-12-24 a chunk that fills a part goes to the bucket without the store (file-236, "The
+    parts of a chunk go straight to the bucket"); the next point holds for parts cut from the store.
   - A part is cut after a chunk is appended; a failed `putPart` there is logged and the chunk
     accepted: the next chunk or the completion writes the part again (a number written again
     replaces its part).
@@ -305,8 +307,8 @@ appends any chunk. Nothing in the flow tells a cut chunk from a short one, and i
 - `HEAD` reports the moved offset; the client resumes from there. Its last-chunk digest is that
   of the bytes kept, so a resend of the whole chunk at the old offset is a 409, as tus asks
   (the client reads `HEAD` and sends the rest).
-- Every store keeps any number of bytes: the chunks stay in the chunk store until the native parts
-  (`partCutter`) cut whole parts of `partBytes` from them, so the bucket's minimum part size
+- Every store keeps any number of bytes: what is under a part stays in the chunk store until the
+  native parts (`directParts`, `partCutter`) make whole parts of `partBytes` from them, so the bucket's minimum part size
   never meets a cut chunk; the completion's length checks (`ChunkedUploadCorruptError`) see one
   more, shorter chunk.
 - It needs a `@leyyo/server` with the change (the release after 2.0.78); an older one drops the
@@ -454,6 +456,83 @@ What is left is structural, and not a cut of a line:
   collections are left was not counted on the new bucket (`--trace-gc` was not run today).
 - Against tus's own server (14–16 ms per chunk in the comparison) nothing was measured today; the
   comparison lives in leyyo/nest-vs-leyyo-mono.
+
+#### The parts of a chunk go straight to the bucket (2026-12-24)
+
+Decided by proposal, by the session that works the todo, not by the user yet: with native parts a
+chunk that fills a part no longer passes the chunk store (`directParts`, `chunkSource`). It is the
+only path, with no option. The bytes gather in the one part buffer of the upload, behind the bytes
+under a part the store holds (read back first); a full part goes to `putPart`; what is left under a
+part goes to the store, so any pod goes on with it. The last part of the file goes straight too.
+A chunk that fills no part and does not end the file, one without a `Content-Length`, and one that
+finds a whole part waiting in the store (a part write failed before) take the store as before.
+
+- **One write moves the offset and keeps the part** (`ChunkStore.appendPart`, required): after
+  `putPart` settled, at the offset read. The folder store has both in `upload.json`; the records
+  store keeps the last part in a field of the upload (`lastPart`) and gives it its record of
+  `upload_parts` before the next one takes its place, since two records have no common
+  transaction there. So the offset counts no byte that is neither in the bucket nor in the store.
+- **A process that dies after `putPart`**: the offset did not move; the client sends the bytes
+  again and the part number is written again (file-t286).
+- **A stale writer**: the offset is read again right before `putPart`, and `appendPart` refuses a
+  moved one; the chunk is 409 (or a repeat) and the winner's part stays (file-t289, file-t284). What
+  is left: two pods in `putPart` of one number at the same moment. The same bytes give the same
+  tag; where the storage makes tags at random (S3 with SSE-KMS) the later write makes the
+  completion fail, never a wrong object. The cut from the store had that window between two cuts.
+- **A repeat**: every write remembers the start of the client's chunk and the SHA-256 of its bytes
+  so far (`chunkStartBytes`, `chunk.hash`), so a repeat of the whole chunk is known (file-t290).
+- **A cut client** keeps what arrived: full parts in the bucket, the rest in the store (file-t288).
+- **A part write that fails or hangs**: its bytes and the rest of the chunk go to the store and the
+  chunk is accepted (file-t287). A write is left behind after 30 seconds per started 64 MiB (at most
+  `completionLeaseMs`), since `HEAD` and the next chunk wait for it; the late write is waited for
+  before the number is written again (file-t292).
+- **Removed, expired or swept while a part is written**: the store refuses the part, the chunk is
+  404 and the multipart upload is aborted a second time, after the part landed (file-t291). A slow
+  first part does not move the expiry until it is kept; the folder store moved it before the
+  first byte.
+- **The type and the content rules** read the finished object, as before (file-t295).
+- **`Upload-Checksum`**: the tus `checksum` extension is not offered (see "Where Leyyo departs from
+  tus"), so no chunk is refused after its parts were kept. Offering it needs the parts of a chunk
+  held back from the offset until the checksum is known: written to the bucket, recorded at the end.
+- **What a kill loses.** file-234 promises that a kill keeps the bytes that arrived. Bytes in the
+  part buffer are lost with the process: at most one part, sent again by the client. On a store
+  with `appendStream` they gather for one second at most; a slower client goes to the store, which
+  writes them as they arrive, so it also holds no part of memory (file-t293). A store without it (the
+  records) lost the whole chunk before and now keeps its full parts.
+- **Turns of the event loop**: a socket with the bytes ready hands over up to 2 MiB in one turn,
+  copied and hashed in it, and a small request waited 2.5–4.2 ms; `ChunkSource.fill` lets other
+  work run after each 512 KiB.
+
+Measured with the same bench (24 chunks of 8 MiB, medians of 7 uploads, the time and the wait
+means of 7), sides in turn, 7 pairs, on a machine other agents used (load 14–36). Medians of the 7
+runs:
+
+| Per 8 MiB chunk, folder store and folder bucket | Before (range)      | Now (range)         |
+| ----------------------------------------------- | ------------------- | ------------------- |
+| processor time of the server                    | 31.8 ms (29.5–34.2) | 28.7 ms (27.0–32.7) |
+| time                                            | 19.8 ms (17.9–25.4) | 17.7 ms (16.5–35.9) |
+| longest wait of a small request                 | 1.4 ms (0.9–5.7)    | 1.7 ms (1.1–7.9)    |
+| RSS of the server after the uploads             | 319 MiB (286–349)   | 332 MiB (313–347)   |
+
+About 10 % less processor time and time; the wait and the RSS are slightly higher, within what the
+runs can tell. On the records store on PostgreSQL 16 (ly-postgres, folder bucket, 12 chunks, 5
+uploads a run, 3 pairs, load 11–24; the processor time of the service, not of the database):
+
+| Per 8 MiB chunk, records store on PostgreSQL | Before      | Now         |
+| -------------------------------------------- | ----------- | ----------- |
+| processor time of the server                 | 186–195 ms  | 57–71 ms    |
+| time                                         | 657–711 ms  | 127–182 ms  |
+| longest wait of a small request              | 6.5–8.4 ms  | 2.9–3.9 ms  |
+| RSS                                          | 619–653 MiB | 399–456 MiB |
+
+Both tables were measured on a build made before the last change of `chunkSource` (what is left of
+a chunk is read and dropped after a failure, so its connection is free again); that change is not
+on the path of a chunk that succeeds, and the bench was not run again on it.
+
+The object of a folder bucket is still written a second time at the completion. Writing the parts at
+their place in one file would save it, but the driver does not know the part size, and a part
+written again would change the bytes under a tag that is already kept; today each write is a file
+named by its tag. Not a small change of `@leyyo/bucket-fs`; not done.
 
 ### Extension points (`prd.2.3`)
 

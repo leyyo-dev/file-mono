@@ -1,3 +1,4 @@
+import type { Hash } from 'node:crypto';
 import type { ChunkedUploadState } from './chunked-upload-state.ts';
 
 /** A chunked upload as its store keeps it: what was declared, how far it is, who owns it. */
@@ -97,6 +98,26 @@ export interface ChunkWrite {
   readonly digest: string;
   /** The new expiry of the upload, epoch milliseconds. */
   readonly expiresAtMs: number;
+  /**
+   * Where the chunk of the client starts when parts of it went to the bucket before these bytes
+   * (`appendPart`); `digest` counts them too. The store keeps it as `lastStartBytes`, so a repeat
+   * of the chunk is known; `startBytes` by default.
+   */
+  readonly chunkStartBytes?: number | undefined;
+}
+
+/** A part of a chunk that went to the target bucket without the store (`ChunkStore.appendPart`). */
+export interface ChunkPartWrite {
+  /** The offset of the upload; the part may start before it, with bytes the store holds. */
+  readonly startBytes: number;
+  /** The part as the bucket took it; its end is the new offset. */
+  readonly part: ChunkPart;
+  /** Where the chunk of the client starts. */
+  readonly chunkStartBytes: number;
+  /** The SHA-256 (hex) of the bytes of the chunk up to the end of the part. */
+  readonly digest: string;
+  /** The new expiry of the upload, epoch milliseconds. */
+  readonly expiresAtMs: number;
 }
 
 /** A chunk whose bytes are written as they arrive (`ChunkStore.appendStream`). */
@@ -107,13 +128,19 @@ export interface ChunkStreamWrite {
   readonly bytes: AsyncIterable<Uint8Array>;
   /** The new expiry of the upload, epoch milliseconds; written before the first byte. */
   readonly expiresAtMs: number;
+  /**
+   * The chunk of the client when parts of it went to the bucket before these bytes (`appendPart`):
+   * where it starts, kept as `lastStartBytes`, and the SHA-256 of those parts, which the store
+   * goes on with, so the digest is that of the whole chunk.
+   */
+  readonly chunk?: { readonly startBytes: number; readonly hash: Hash } | undefined;
 }
 
 /** What `appendStream` kept of a chunk. */
 export interface ChunkStreamWritten {
   /** How many bytes were kept; the offset of the upload moved by them. */
   readonly sizeBytes: number;
-  /** The SHA-256 of the kept bytes (hex). */
+  /** The SHA-256 of the kept bytes (hex), with the bytes of `chunk` before them. */
   readonly digest: string;
   /** Bytes came past the declared length of the upload; they were not written. */
   readonly isPastLength: boolean;
@@ -230,6 +257,14 @@ export interface ChunkStore {
    * the part first; a part of the same number is replaced. Nothing when the upload is gone.
    */
   keepPart(id: string, part: ChunkPart): Promise<void>;
+  /**
+   * Appends a part of a chunk whose bytes went to the target bucket without the store (file-236),
+   * when the upload is `uploading` and its offset is `write.startBytes`: the part is kept, the
+   * offset moves to its end and the last chunk is remembered, all at once, so the offset never
+   * counts a part that is not kept, nor `parts` one the offset does not count. Then the chunks the
+   * part covers are dropped. `false`, with nothing kept, when another call won.
+   */
+  appendPart(id: string, write: ChunkPartWrite): Promise<boolean>;
   /** The kept parts of an upload, by their numbers. */
   parts(id: string): Promise<readonly ChunkPart[]>;
   /**

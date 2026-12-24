@@ -83,7 +83,7 @@ need no Vitest (memory drivers and helpers) stay in `@leyyo/file-chunked/testing
   sweep; elsewhere those tests pass without running.
 - `chunkStoreSuite`: the fenced completion (`claim`, `renewClaim`, `settleCompletion`,
   `removeInactive`, `expired`) and the calls of a store for native parts (`multipart` of a record,
-  `markAssembled`, `keepPart`, `parts`, `chunks(id, fromBytes)`, the parts dropped by `finish` and
+  `markAssembled`, `keepPart`, `appendPart`, `parts`, `chunks(id, fromBytes)`, the parts dropped by `finish` and
   `remove`); once per store.
 
 Types:

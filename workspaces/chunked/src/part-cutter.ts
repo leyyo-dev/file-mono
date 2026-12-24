@@ -176,7 +176,6 @@ class PartCutter {
     const { store } = uploader;
     let parts = [...(await store.parts(record.id))];
     let doneBytes = parts.reduce((sum, p) => sum + p.sizeBytes, 0);
-    const upload: BucketMultipart = { key: multipart.key, uploadId: multipart.uploadId };
     for (;;) {
       const left = record.offsetBytes - doneBytes;
       if (left <= 0 || (left < multipart.partBytes && !isLast)) {
@@ -188,13 +187,13 @@ class PartCutter {
       }
       const size = Math.min(left, multipart.partBytes);
       signal.throwIfAborted();
-      const buffer = this._takeBuffer(uploader, record.id, {
+      const buffer = this.takeBuffer(uploader, record.id, {
         size,
         partBytes: multipart.partBytes,
       });
       const into = buffer.length === size ? buffer : buffer.subarray(0, size);
       const reading = await deadline
-        .bound(this._read(uploader, record.id, { fromBytes: doneBytes, into }, signal))
+        .bound(this.read(uploader, record.id, { fromBytes: doneBytes, into }, signal))
         .then(
           (bytes) => ({ kind: 'read' as const, bytes }),
           (error: unknown) => ({ kind: 'failed' as const, error }),
@@ -209,7 +208,7 @@ class PartCutter {
         doneBytes = parts.reduce((sum, part) => sum + part.sizeBytes, 0);
         if (reading.kind === 'read') {
           // The read settled and nothing was handed to the bucket: the buffer is free again.
-          this._keepBuffer(uploader, record.id, buffer, multipart.partBytes);
+          this.keepBuffer(uploader, record.id, buffer, multipart.partBytes);
         }
         continue;
       }
@@ -217,15 +216,13 @@ class PartCutter {
         throw reading.error;
       }
       const partNumber = parts.length + 1;
-      await this._settleLate(uploader, `${record.id}:${String(partNumber)}`, deadline);
-      signal.throwIfAborted();
-      const written = await this._putPart(
+      const written = await this.writePart(
         uploader,
-        { upload, partNumber, bytes: reading.bytes, lateKey: `${record.id}:${String(partNumber)}` },
+        { id: record.id, multipart, partNumber, bytes: reading.bytes },
         deadline,
       );
       // The write settled, so the bucket has let go of the bytes: the next part may fill them.
-      this._keepBuffer(uploader, record.id, buffer, multipart.partBytes);
+      this.keepBuffer(uploader, record.id, buffer, multipart.partBytes);
       signal.throwIfAborted();
       const part: ChunkPart = { ...written, endBytes: doneBytes + size };
       await store.keepPart(record.id, part);
@@ -359,6 +356,28 @@ class PartCutter {
   }
 
   /**
+   * Writes a part to the bucket, bound to the deadline, once a write of the same number left behind
+   * at a stall has settled.
+   */
+  async writePart(
+    uploader: ChunkedUploader,
+    part: {
+      readonly id: string;
+      readonly multipart: ChunkedUploadMultipart;
+      readonly partNumber: number;
+      readonly bytes: Uint8Array;
+    },
+    deadline: StallDeadline,
+  ): Promise<BucketPart> {
+    const { multipart, partNumber, bytes } = part;
+    const upload: BucketMultipart = { key: multipart.key, uploadId: multipart.uploadId };
+    const lateKey = `${part.id}:${String(partNumber)}`;
+    await this._settleLate(uploader, lateKey, deadline);
+    deadline.signal.throwIfAborted();
+    return this._putPart(uploader, { upload, partNumber, bytes, lateKey }, deadline);
+  }
+
+  /**
    * Writes a part, bound to the deadline; a write left behind at the stall is kept as a late write
    * until it settles.
    */
@@ -445,7 +464,7 @@ class PartCutter {
    * a new one. Only a whole part makes a buffer worth keeping; a last part with none kept gets one
    * of its own size.
    */
-  private _takeBuffer(
+  takeBuffer(
     uploader: ChunkedUploader,
     id: string,
     sizes: { readonly size: number; readonly partBytes: number },
@@ -459,12 +478,7 @@ class PartCutter {
   }
 
   /** Keeps the buffer of an upload for its next part, until the upload is idle. */
-  private _keepBuffer(
-    uploader: ChunkedUploader,
-    id: string,
-    bytes: Uint8Array,
-    partBytes: number,
-  ): void {
+  keepBuffer(uploader: ChunkedUploader, id: string, bytes: Uint8Array, partBytes: number): void {
     if (bytes.length !== partBytes) {
       return;
     }
@@ -492,7 +506,7 @@ class PartCutter {
   }
 
   /** The chunks of an upload from `fromBytes`, read into `into` until it is full, as one part. */
-  private async _read(
+  async read(
     uploader: ChunkedUploader,
     id: string,
     range: { readonly fromBytes: number; readonly into: Uint8Array },

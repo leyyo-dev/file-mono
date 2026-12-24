@@ -224,6 +224,98 @@ export function chunkStoreSuite(label: string, setup: ChunkStoreSuiteSetup): voi
       await store.remove(record.id);
     });
 
+    test('[file-t284] appendPart keeps a part and moves the offset over it at once, of two calls at one offset one wins; it drops the chunks it covers, and refuses another offset or an upload that is gone', async () => {
+      const store = await opened();
+      const record = recordOf(22, 4);
+      await store.create(record);
+      const { expiresAtMs } = record;
+      const later = expiresAtMs + 5_000;
+      const part = (partNumber: number) => ({
+        partNumber,
+        etag: `e${String(partNumber)}`,
+        sizeBytes: 4,
+        endBytes: partNumber * 4,
+      });
+      const write = (startBytes: number, partNumber: number, chunkStartBytes: number) =>
+        store.appendPart(record.id, {
+          startBytes,
+          part: part(partNumber),
+          chunkStartBytes,
+          digest: `d${String(partNumber)}`,
+          expiresAtMs: later,
+        });
+      // Three bytes in the store, then a chunk from 3 on fills the parts 1 and 2 and leaves two bytes.
+      await appendAll(store, record, [3]);
+      assert.equal(await write(0, 1, 0), false);
+      assert.deepEqual(await store.parts(record.id), []);
+      assert.equal(await write(3, 1, 3), true);
+      testMatch.like(await store.find(record.id), {
+        offsetBytes: 4,
+        lastStartBytes: 3,
+        lastDigest: 'd1',
+        expiresAtMs: later,
+      });
+      assert.deepEqual(await readAll(store, record.id, 4), []);
+      // A call that read the offset before: nothing of the winner changes.
+      assert.equal(await write(3, 1, 3), false);
+      assert.equal(await write(4, 2, 3), true);
+      assert.deepEqual(await store.parts(record.id), [part(1), part(2)]);
+      const isAppended = await store.append(record.id, {
+        startBytes: 8,
+        chunkStartBytes: 3,
+        bytes: bytesOf(6, 7),
+        digest: 'whole',
+        expiresAtMs: later,
+      });
+      assert.equal(isAppended, true);
+      testMatch.like(await store.find(record.id), {
+        offsetBytes: 14,
+        lastStartBytes: 3,
+        lastDigest: 'whole',
+      });
+      // A part cut from the store between two that were not.
+      await store.keepPart(record.id, part(3));
+      assert.deepEqual(await readAll(store, record.id, 12), [7, 7]);
+      assert.equal(await write(14, 4, 14), true);
+      assert.equal(await write(16, 5, 14), true);
+      assert.deepEqual(await store.parts(record.id), [1, 2, 3, 4, 5].map(part));
+      // The next chunk after a part is read alone.
+      await store.append(record.id, {
+        startBytes: 20,
+        bytes: bytesOf(2, 9),
+        digest: 'end',
+        expiresAtMs: later,
+      });
+      assert.deepEqual(await readAll(store, record.id, 20), [9, 9]);
+      // Two calls at one offset, each with the tag of its own write: the part kept is the winner's.
+      const raced = recordOf(8, 4);
+      await store.create(raced);
+      const won = await Promise.all(
+        ['a', 'b'].map((etag) =>
+          store.appendPart(raced.id, {
+            startBytes: 0,
+            part: { ...part(1), etag },
+            chunkStartBytes: 0,
+            digest: etag,
+            expiresAtMs: later,
+          }),
+        ),
+      );
+      assert.equal(won.filter(Boolean).length, 1);
+      const etag = won[0] === true ? 'a' : 'b';
+      assert.deepEqual(await store.parts(raced.id), [{ ...part(1), etag }]);
+      testMatch.like(await store.find(raced.id), { offsetBytes: 4, lastDigest: etag });
+      await store.remove(raced.id);
+      const now = Date.now();
+      assert.equal(await store.claim(record.id, now, now + 60_000), true);
+      assert.equal(await write(22, 6, 22), false);
+      await store.finish(record.id, now + 60_000);
+      assert.deepEqual(await store.parts(record.id), []);
+      await store.remove(record.id);
+      assert.equal(await write(22, 6, 22), false);
+      assert.deepEqual(await store.parts(record.id), []);
+    });
+
     test('[file-t145] finishing or removing an upload drops its kept parts', async () => {
       const store = await opened();
       const done = recordOf(8, 4);

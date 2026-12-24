@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.33 (2026-12-24)
+
+chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)
+
 ## 0.2.32 (2026-12-24)
 
 fileHooks.opened: a hook attached a moment ago is used once it is open (file-t283)

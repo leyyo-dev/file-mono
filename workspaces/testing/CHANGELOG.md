@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-24)
+
+chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)
+
 ## 0.1.14 (2026-12-14)
 
 Creations of one caller at once never pass maxActivePerCaller (file-175)

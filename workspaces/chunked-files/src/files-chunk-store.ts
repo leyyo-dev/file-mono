@@ -19,6 +19,7 @@ import {
   type ChunkedUploadAnswer,
   type ChunkedUploadRecord,
   type ChunkPart,
+  type ChunkPartWrite,
   type ChunkWrite,
 } from '@leyyo/file-chunked';
 import { ChunkedFilesConfig } from './config/chunked-files.config.ts';
@@ -220,8 +221,29 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       // The chunk first: a crash before the record moves leaves a file at the old offset, which
       // is never read and is replaced by the chunk that comes there.
       await this._replace(this._chunkPath(id, write.startBytes, 'chunk'), write.bytes);
-      const { startBytes, bytes, digest, expiresAtMs } = write;
-      await this._moved(entry, startBytes, bytes.length, digest, expiresAtMs);
+      await this._save(
+        this._movedTo(entry, write.startBytes + write.bytes.length, {
+          startBytes: write.chunkStartBytes ?? write.startBytes,
+          digest: write.digest,
+          expiresAtMs: write.expiresAtMs,
+        }),
+      );
+      return true;
+    });
+  }
+
+  appendPart(id: string, write: ChunkPartWrite): Promise<boolean> {
+    return this._alone(id, async () => {
+      const entry = await this._read(id);
+      if (!this._takes(entry, write.startBytes) || entry === undefined) {
+        return false;
+      }
+      const { part, chunkStartBytes, digest, expiresAtMs } = write;
+      // One file, renamed into place: the offset and the part move together.
+      const chunk = { startBytes: chunkStartBytes, digest, expiresAtMs };
+      const moved = this._movedTo(entry, part.endBytes, chunk);
+      await this._save({ ...moved, parts: this._withPart(entry, part) });
+      await this._dropCovered(id, part.endBytes);
       return true;
     });
   }
@@ -238,7 +260,7 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       await this._save(entry);
       const path = this._chunkPath(id, write.startBytes, 'open');
       const room = entry.record.lengthBytes - write.startBytes;
-      const hash = createHash('sha256');
+      const hash = write.chunk?.hash ?? createHash('sha256');
       let takenBytes = 0;
       let isPastLength = false;
       let failure: unknown;
@@ -274,7 +296,12 @@ class FilesChunkStoreImpl implements FilesChunkStore {
         await rm(path, { force: true });
       } else {
         await rename(path, this._chunkPath(id, write.startBytes, 'chunk'));
-        await this._moved(entry, write.startBytes, sizeBytes, digest);
+        await this._save(
+          this._movedTo(entry, write.startBytes + sizeBytes, {
+            startBytes: write.chunk?.startBytes ?? write.startBytes,
+            digest,
+          }),
+        );
       }
       return { sizeBytes, digest, isPastLength, ...(failure === undefined ? {} : { failure }) };
     });
@@ -379,13 +406,8 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       if (entry === undefined) {
         return;
       }
-      const others = entry.parts.filter((p) => p.partNumber !== part.partNumber);
-      await this._save({ ...entry, parts: [...others, { ...part }] });
-      for (const chunk of await this._chunkFiles(id, CHUNK)) {
-        if (chunk.end <= part.endBytes) {
-          await rm(chunk.path, { force: true });
-        }
-      }
+      await this._save({ ...entry, parts: this._withPart(entry, part) });
+      await this._dropCovered(id, part.endBytes);
     });
   }
 
@@ -485,7 +507,8 @@ class FilesChunkStoreImpl implements FilesChunkStore {
           await truncate(open.path, sizeBytes);
           await rename(open.path, this._chunkPath(id, open.start, 'chunk'));
           // The digest of a cut chunk is unknown: a repeat of it is answered as a new chunk.
-          await this._moved(entry, open.start, sizeBytes, undefined);
+          const chunk = { startBytes: open.start, digest: undefined };
+          await this._save(this._movedTo(entry, open.start + sizeBytes, chunk));
         } else {
           await rm(open.path, { force: true });
         }
@@ -498,24 +521,40 @@ class FilesChunkStoreImpl implements FilesChunkStore {
     return entry?.record.state === 'uploading' && entry.record.offsetBytes === startBytes;
   }
 
-  /** Saves the record moved past a chunk kept at `startBytes`. */
-  private async _moved(
+  /** The entry with the offset moved to `offsetBytes` and the last chunk of the client. */
+  private _movedTo(
     entry: Entry,
-    startBytes: number,
-    sizeBytes: number,
-    digest: string | undefined,
-    expiresAtMs = entry.record.expiresAtMs,
-  ): Promise<void> {
-    await this._save({
+    offsetBytes: number,
+    chunk: {
+      readonly startBytes: number;
+      readonly digest: string | undefined;
+      readonly expiresAtMs?: number;
+    },
+  ): Entry {
+    return {
       ...entry,
       record: {
         ...entry.record,
-        offsetBytes: startBytes + sizeBytes,
-        expiresAtMs,
-        lastStartBytes: startBytes,
-        lastDigest: digest,
+        offsetBytes,
+        expiresAtMs: chunk.expiresAtMs ?? entry.record.expiresAtMs,
+        lastStartBytes: chunk.startBytes,
+        lastDigest: chunk.digest,
       },
-    });
+    };
+  }
+
+  /** The parts of an entry with `part`, in place of one of its number. */
+  private _withPart(entry: Entry, part: ChunkPart): readonly ChunkPart[] {
+    return [...entry.parts.filter((p) => p.partNumber !== part.partNumber), { ...part }];
+  }
+
+  /** Removes the chunk files that end at or before `endBytes`: a kept part has their bytes. */
+  private async _dropCovered(id: string, endBytes: number): Promise<void> {
+    for (const chunk of await this._chunkFiles(id, CHUNK)) {
+      if (chunk.end <= endBytes) {
+        await rm(chunk.path, { force: true });
+      }
+    }
   }
 
   /** Reads `length` bytes of a file from `position` into `into` at `at`; how many were there. */

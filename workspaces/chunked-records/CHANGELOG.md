@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.18 (2026-12-24)
+
+chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)
+
 ## 2.0.17 (2026-12-23)
 
 tests: the suite passes against the built packages (test:dist); internals read from the source only

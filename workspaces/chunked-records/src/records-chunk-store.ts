@@ -13,6 +13,7 @@ import {
 import { canRemoveUpload } from '@leyyo/file-chunked';
 import type {
   ChunkPart,
+  ChunkPartWrite,
   ChunkCompletion,
   ChunkWrite,
   ChunkedUploadAnswer,
@@ -210,7 +211,7 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
           ...found.value,
           offsetBytes: write.startBytes + write.bytes.length,
           expiresAtMs: write.expiresAtMs,
-          lastStartBytes: write.startBytes,
+          lastStartBytes: write.chunkStartBytes ?? write.startBytes,
           lastDigest: write.digest,
           lastNonce: nonce,
         },
@@ -325,6 +326,7 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
     delete next['claimedUntilMs'];
     delete next['completionClaim'];
     delete next['lastNonce'];
+    delete next['lastPart'];
     delete next['answer'];
     if (answer !== undefined) {
       next['answer'] = JSON.stringify(answer);
@@ -373,16 +375,64 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
       return;
     }
     await keptParts.keep(this.partRecords, id, part);
-    for (const link of await this._linksOf(id)) {
-      if (link.startBytes + link.sizeBytes <= part.endBytes) {
-        await recordWrites.removeQuietly(this.chunkRecords, { key: link.key });
-      }
-    }
+    await this._dropCovered(id, part.endBytes);
   }
 
-  /** The kept parts, read on the index `upload` in batches of the layer's largest query. */
-  parts(id: string): Promise<readonly ChunkPart[]> {
-    return keptParts.list(this.partRecords, id);
+  /**
+   * One write of the upload's record moves the offset and keeps the part (its field `lastPart`), so
+   * neither is ever there without the other and a call that lost touches no part of the winner. The
+   * part before it gets its record of `parts` first; writing that one again changes nothing.
+   */
+  async appendPart(id: string, write: ChunkPartWrite): Promise<boolean> {
+    const found = await this.uploadRecords.get(id);
+    if (found?.value['state'] !== 'uploading' || found.value['offsetBytes'] !== write.startBytes) {
+      return false;
+    }
+    const before = uploadValue.partOf(found.value['lastPart']);
+    if (before !== undefined) {
+      await keptParts.keep(this.partRecords, id, before);
+    }
+    const next: StoreValue = {
+      ...found.value,
+      offsetBytes: write.part.endBytes,
+      expiresAtMs: write.expiresAtMs,
+      lastStartBytes: write.chunkStartBytes,
+      lastDigest: write.digest,
+      lastPart: JSON.stringify(write.part),
+    };
+    // The part covers every chunk: the next one starts a chain of its own.
+    delete next['lastNonce'];
+    try {
+      await this.uploadRecords.update(id, next, found.revision);
+    } catch (e) {
+      if (!(e instanceof ConflictError)) {
+        throw e;
+      }
+      const now = await this.uploadRecords.get(id);
+      if (before !== undefined && (now === undefined || now.value['state'] === 'done')) {
+        // The upload ended meanwhile, its parts dropped: the one written above goes too.
+        await keptParts.drop(this.partRecords, id);
+      }
+      return false;
+    }
+    if (found.value['lastNonce'] !== undefined) {
+      await this._dropCovered(id, write.part.endBytes);
+    }
+    return true;
+  }
+
+  /**
+   * The kept parts, read on the index `upload` in batches of the layer's largest query, and the
+   * last one of `appendPart`, which is on the upload's record. That record is read first: a part
+   * it held is found in the query when another one took its place meanwhile.
+   */
+  async parts(id: string): Promise<readonly ChunkPart[]> {
+    const last = uploadValue.partOf((await this.uploadRecords.get(id))?.value['lastPart']);
+    const parts = await keptParts.list(this.partRecords, id);
+    if (last === undefined || parts.some((p) => p.partNumber === last.partNumber)) {
+      return parts;
+    }
+    return [...parts, last].sort((a, b) => a.partNumber - b.partNumber);
   }
 
   markAssembled(id: string, claim?: string): Promise<boolean> {
@@ -498,6 +548,15 @@ class RecordsChunkStoreImpl implements RecordsChunkStore {
         return chunkChain.linksOf(found);
       }
       after = storeMatcher.position(last, LINK_ORDER);
+    }
+  }
+
+  /** Removes the chunk records that end at or before `endBytes`: a kept part has their bytes. */
+  private async _dropCovered(id: string, endBytes: number): Promise<void> {
+    for (const link of await this._linksOf(id)) {
+      if (link.startBytes + link.sizeBytes <= endBytes) {
+        await recordWrites.removeQuietly(this.chunkRecords, { key: link.key });
+      }
     }
   }
 

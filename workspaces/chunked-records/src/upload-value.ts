@@ -3,6 +3,7 @@ import type {
   ChunkedUploadAnswer,
   ChunkedUploadMultipart,
   ChunkedUploadRecord,
+  ChunkPart,
   ChunkedUploadState,
 } from '@leyyo/file-chunked';
 
@@ -10,7 +11,8 @@ import type {
  * An upload record as a system record of `leyyo_file_uploads` and back: the fields of the record,
  * the metadata, the kept answer and the multipart upload as JSON text (a metadata name the client
  * chose never becomes a field name of the store), with the store's own fields: `lastNonce`, the
- * last chunk of its chain, and `keptUntilMs`, the TTL of a `done` upload.
+ * last chunk of its chain, `lastPart`, the last part written to the bucket without the store, and
+ * `keptUntilMs`, the TTL of a `done` upload.
  */
 class UploadValue {
   /** The value of a record; the metadata, the answer and the multipart upload as JSON text. */
@@ -86,6 +88,24 @@ class UploadValue {
       partBytes: parsed.partBytes,
       ...(parsed.isAssembled === true ? { isAssembled: true } : {}),
     };
+  }
+
+  /** The kept part of a field (JSON text), or `undefined` when there is none or it is not one. */
+  partOf(value: unknown): ChunkPart | undefined {
+    if (typeof value !== 'string') {
+      return undefined;
+    }
+    const parsed = JSON.parse(value) as Partial<Record<keyof ChunkPart, unknown>>;
+    const partNumber = this.numberOf(parsed.partNumber);
+    const etag = this.textOf(parsed.etag);
+    const sizeBytes = this.numberOf(parsed.sizeBytes);
+    const endBytes = this.numberOf(parsed.endBytes);
+    return partNumber === undefined ||
+      etag === undefined ||
+      sizeBytes === undefined ||
+      endBytes === undefined
+      ? undefined
+      : { partNumber, etag, sizeBytes, endBytes };
   }
 
   /** An optional number of a field. */

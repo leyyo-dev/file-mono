@@ -130,8 +130,8 @@ appends them and moves the offset, so `HEAD` reports it and the client sends onl
 `HEAD` that comes while a chunk of its upload is being written in the same process waits for that
 write, so a client asking right after a cut gets the offset after the cut, never the one before
 it (file-t232); a write on another pod is not waited for. Every
-store keeps a cut chunk as it is, also with native parts: the chunks wait in the chunk store until
-a whole part of `partBytes` is cut from them, so the bucket's minimum part size never meets a cut
+store keeps a cut chunk as it is; with native parts the full parts are in the bucket and what is
+under a part of `partBytes` waits in the chunk store (file-t288), so the bucket's minimum part size never meets a cut
 chunk. It needs a `@leyyo/server` that keeps cut chunks (the release after 2.0.78); an older one
 drops a cut chunk whole and the client sends it again.
 
@@ -180,9 +180,16 @@ while they arrive, so the file is never copied a second time at the end (file-t1
   default) with the declared `filetype` (the completion refuses content that contradicts it, see
   "The stored type"), and keeps its key, upload id and part size with the
   upload (`multipart` of the record).
-- The chunks gather in the store until a part is full; every full part goes to `putPart`, is kept
-  in the store (`keepPart`) and the chunks it covers are dropped. The store holds about one part of
-  an upload at a time.
+- A chunk that fills a part goes to `putPart` without the store in between: its bytes gather in
+  memory behind those the store holds under a part, and the store then moves the offset and keeps
+  the part in one write (`appendPart`). Only what is left under a part goes to the store
+  (file-t285), whatever the chunk size (file-t294).
+- The store takes a chunk first, and the parts are cut from it (`keepPart`), when the chunk fills
+  no part, has no `Content-Length`, or a part could not be written before. The same for a client
+  that needs more than a second for a part, where the store writes bytes as they arrive
+  (`appendStream`), so a slow client holds no part of memory (file-t293).
+- A killed process loses the bytes of the part it was gathering or writing, at most one part; the
+  client sends them again from the offset `HEAD` answers (file-t286).
 - The parts of an upload are read into one buffer of the part size, its own: `putPart` keeps no
   reference to the bytes once it settles (`@leyyo/bucket` 2.0.50), so the next part fills it
   again. An upload in flight therefore holds one part of memory (5 MiB for files up to 48.8 GiB)
@@ -202,8 +209,9 @@ while they arrive, so the file is never copied a second time at the end (file-t1
 
 What happens when, with native parts:
 
-- A part that fails to write is logged and the chunk is accepted; the next chunk, or the
-  completion, writes the part again (a part number written again replaces its part). A part
+- A part that fails to write, or takes longer than 30 seconds (for each started 64 MiB of it, at
+  most `completionLeaseMs`), is logged, its bytes go to the store and the chunk is accepted
+  (file-t287, file-t292); the next chunk, or the completion, writes the part again (a part number written again replaces its part). A part
   write left behind at a stall (`putPart` takes no signal) is waited for, at most half of
   `completionLeaseMs`, before the pod writes that number again, so its late landing never
   replaces the part kept in the store (file-t224); a write hung longer, or one of another pod, may
@@ -211,6 +219,8 @@ What happens when, with native parts:
 - A handler that fails keeps the object (its parts are consumed by the completion); the repeat of
   the last chunk finds the multipart upload gone and takes the object when its size is the
   upload's.
+- An upload removed or expired while one of its parts is written is gone: the chunk answers 404 and
+  the multipart upload is aborted again after the part landed (file-t291).
 - A termination, the expiry, the sweep and content that breaks the rules abort the multipart
   upload, and delete the object once it was assembled. A failure there is logged; the storage's
   own rule removes the parts of an upload left open (an S3 lifecycle rule
@@ -237,13 +247,20 @@ ChunkedUploader.create().store('main').target(target).attach(); // `main` is the
 ```
 
 The calls of the fenced completion are required: `open` of the uploader refuses a store without
-`settleCompletion`, `renewClaim`, `markAssembled` or `removeInactive`
+`settleCompletion`, `renewClaim`, `markAssembled`, `removeInactive` or `appendPart`
 (`leyyo.file.chunked.store-completion-unsupported`, naming the missing ones; file-t222).
 
 | Call                             | What it does                                                                                                                                                                        |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `renewClaim(id, claim, untilMs)` | moves the completion claim to `untilMs` while the upload is `completing` with the same claim, atomically; `false` when the claim is lost (file-t218)                                |
 | `markAssembled(id, claim?)`      | always a boolean: `false` when the upload is gone, has no multipart upload or lost the claim; an answer of `undefined` is `leyyo.file.chunked.store-answer-not-boolean` (file-t221) |
+
+`appendPart(id, write)` keeps a part whose bytes went to the bucket without the store: while the
+upload is `uploading` at the offset `write.startBytes`, it keeps `write.part`, moves the offset to
+its end and remembers the chunk (`chunkStartBytes` as `lastStartBytes`, `digest`), all in one atomic
+change, then drops the chunks the part covers; `false`, with nothing kept, when another call won
+(file-t284). The bytes behind such parts come through `append` with `chunkStartBytes`, or
+`appendStream` with `chunk` (where the client's chunk starts and the running SHA-256 to go on with).
 
 Two optional calls (0.2.7) give the store's clock and its own expiry:
 

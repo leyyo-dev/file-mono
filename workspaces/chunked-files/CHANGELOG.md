@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-24)
+
+chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)
+
 ## 0.1.10 (2026-12-24)
 
 uploads: a call waits for the opening of a late uploader and a failed one is tried again; routes loaded later are checked at their first call (record-39)

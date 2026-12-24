@@ -447,7 +447,7 @@ describe('the chunk store on the file system', () => {
     assert.equal(await store.read('missing', 0, new Uint8Array(4)), 0);
   });
 
-  test('[file-t273] native parts are read straight into the part (read), never through chunks; the object is the bytes sent', async () => {
+  test('[file-t273] only the bytes under a part are read back from the store, straight into the part (read), never through chunks; the object is the bytes sent', async () => {
     const uploader = await uploaderOn(true)('main', {});
     const kept: string[] = [];
     @Controller({ path: '/direct' })
@@ -510,11 +510,8 @@ describe('the chunk store on the file system', () => {
     assert.equal(sha256(stored), sha256(sent));
     assert.deepEqual(
       read.mock.calls.map((c) => [c[1], c[2].length]),
-      [
-        [0, 5 * MIB],
-        [5 * MIB, 5 * MIB],
-        [10 * MIB, 2 * MIB],
-      ],
+      // The parts 1 and 3 and the end of 2 went to the bucket as they came (file-t285).
+      [[5 * MIB, 3 * MIB]],
     );
     assert.equal(chunks.mock.calls.length, 0);
   });

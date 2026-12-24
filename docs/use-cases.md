@@ -302,5 +302,27 @@ the parts in `chunked_upload_bucket_parts`, the document store in a collection o
   (`@leyyo/bucket` 2.0.50 promises that `putPart` keeps no reference to the bytes): on a folder
   bucket about 6.5 % less processor time per chunk and 60–70 MiB less memory for a 192 MiB upload
   (2026-12-24; file-t277, file-t278).
+- A chunk that fills a part goes to the bucket without the store in between; the store gets only
+  what is left under a part, and the offset moves together with the part. With the uploads on
+  PostgreSQL and 8 MiB chunks: 57–71 ms of processor time per chunk where it was 186–195, and
+  127–182 ms of time where it was 657–711 (2026-12-24, a loaded machine; file-t284, file-t285).
 
-**file-u148** file-t139, file-t140, file-t141, file-t142, file-t143, file-t144, file-t145, file-t146
+**file-u148** file-t139, file-t140, file-t141, file-t142, file-t143, file-t144, file-t145, file-t146, file-t284, file-t285, file-t294
+
+## An upload whose bytes skip the database and still survive a crash (2026-12-24)
+
+**Situation.** The pods of a service share their uploads on PostgreSQL and the files end in S3. A
+part is in the bucket and the pod dies before it says so; a phone loses its network in the middle
+of a chunk; the bucket refuses a part; a user cancels while a part is on its way.
+
+**What Leyyo offers.** The parts of a chunk go straight to the bucket, and one write of the store
+moves the offset and keeps the part. Bytes the bucket did not take go to the store.
+
+**What it brings.**
+
+- `HEAD` never counts a byte that is neither in the bucket nor in the store.
+- A part written and not recorded is written again under its number; a stale pod gets 409.
+- A cut client goes on after the last byte that arrived; a kill costs at most one part.
+- An upload cancelled while a part is written leaves no open multipart upload.
+
+**file-u296** file-t286, file-t287, file-t288, file-t289, file-t290, file-t291, file-t292, file-t293, file-t295

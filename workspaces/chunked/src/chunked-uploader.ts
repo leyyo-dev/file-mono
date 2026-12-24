@@ -76,7 +76,13 @@ const DEFAULTS: ChunkedUploaderSettings = {
 };
 
 /** The calls of a store that a fenced completion needs; `open` refuses a store without one. */
-const FENCED_CALLS = ['settleCompletion', 'renewClaim', 'markAssembled', 'removeInactive'] as const;
+const FENCED_CALLS = [
+  'settleCompletion',
+  'renewClaim',
+  'markAssembled',
+  'removeInactive',
+  'appendPart',
+] as const;
 
 /** The most uploads one sweep removes before it looks again. */
 const SWEEP_BATCH = 100;
@@ -281,7 +287,7 @@ export class ChunkedUploader {
           uploader: this.name,
           store: this.store.name,
           missing,
-          fix: 'Upgrade the chunk store or implement atomic settleCompletion, renewClaim, markAssembled and removeInactive operations, each answering a boolean (removeInactive the removed record).',
+          fix: 'Upgrade the chunk store or implement atomic settleCompletion, renewClaim, markAssembled, removeInactive and appendPart operations, each answering a boolean (removeInactive the removed record).',
         },
       );
     }

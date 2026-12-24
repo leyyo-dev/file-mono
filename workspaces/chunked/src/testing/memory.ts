@@ -2,6 +2,7 @@ import { DeveloperError } from '@leyyo/core';
 import { canRemoveUpload } from '../store.ts';
 import type {
   ChunkPart,
+  ChunkPartWrite,
   ChunkCompletion,
   ChunkStore,
   ChunkWrite,
@@ -81,7 +82,7 @@ class MemoryChunkStore implements ChunkStore {
       ...entry.record,
       offsetBytes: write.startBytes + write.bytes.length,
       expiresAtMs: write.expiresAtMs,
-      lastStartBytes: write.startBytes,
+      lastStartBytes: write.chunkStartBytes ?? write.startBytes,
       lastDigest: write.digest,
     };
     return Promise.resolve(true);
@@ -190,14 +191,25 @@ class MemoryChunkStore implements ChunkStore {
   keepPart(id: string, part: ChunkPart): Promise<void> {
     const entry = this._entries.get(id);
     if (entry !== undefined) {
-      entry.parts.set(part.partNumber, { ...part });
-      for (const [start, chunk] of entry.chunks) {
-        if (start + chunk.length <= part.endBytes) {
-          entry.chunks.delete(start);
-        }
-      }
+      this._keep(entry, part);
     }
     return Promise.resolve();
+  }
+
+  appendPart(id: string, write: ChunkPartWrite): Promise<boolean> {
+    const entry = this._entries.get(id);
+    if (entry?.record.state !== 'uploading' || entry.record.offsetBytes !== write.startBytes) {
+      return Promise.resolve(false);
+    }
+    entry.record = {
+      ...entry.record,
+      offsetBytes: write.part.endBytes,
+      expiresAtMs: write.expiresAtMs,
+      lastStartBytes: write.chunkStartBytes,
+      lastDigest: write.digest,
+    };
+    this._keep(entry, write.part);
+    return Promise.resolve(true);
   }
 
   parts(id: string): Promise<readonly ChunkPart[]> {
@@ -252,6 +264,16 @@ class MemoryChunkStore implements ChunkStore {
       }
     }
     return Promise.resolve(ids);
+  }
+
+  /** Keeps a part and drops the chunks it covers. */
+  private _keep(entry: Entry, part: ChunkPart): void {
+    entry.parts.set(part.partNumber, { ...part });
+    for (const [start, chunk] of entry.chunks) {
+      if (start + chunk.length <= part.endBytes) {
+        entry.chunks.delete(start);
+      }
+    }
   }
 }
 

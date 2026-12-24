@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   BaseError,
@@ -21,6 +22,7 @@ import {
 import { answerKeeper } from './answer-keeper.ts';
 import { claimKeeper } from './claim-keeper.ts';
 import { chunkAssembler, type AssemblyTarget, type Written } from './assembler.ts';
+import { directParts } from './direct-parts.ts';
 import { partCutter } from './part-cutter.ts';
 import type { ChunkedFile } from './chunked-file.ts';
 import type { ChunkedFileForm } from './chunked-file-form.ts';
@@ -36,7 +38,12 @@ import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.er
 import { ChunkedUploadTooLargeError } from './errors/chunked-upload-too-large.error.ts';
 import { TusVersionUnsupportedError } from './errors/tus-version-unsupported.error.ts';
 import { UploadOffsetMismatchError } from './errors/upload-offset-mismatch.error.ts';
-import type { ChunkStore, ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
+import type {
+  ChunkStore,
+  ChunkStreamWritten,
+  ChunkedUploadMultipart,
+  ChunkedUploadRecord,
+} from './store.ts';
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
 import { uploadEvents } from './upload-events.ts';
 
@@ -462,6 +469,10 @@ class UploadFlow {
     const offset = tusHeaders.offset(request.headers['upload-offset']);
     const record = await this._find(call);
     const limitBytes = route.options.chunkSizeBytes;
+    const direct = await this._writeDirect(call, written, record, offset);
+    if (direct !== undefined) {
+      return direct.answer;
+    }
     const streamed = this._streamedOf(call, record, offset);
     if (streamed !== undefined) {
       return this._writeStream(call, written, record, streamed);
@@ -507,6 +518,50 @@ class UploadFlow {
       lastStartBytes: offset,
       lastDigest: digest,
     });
+  }
+
+  /**
+   * A chunk at the offset of an upload with native parts that fills a part, or ends the file: its
+   * parts go to the bucket without the store (`directParts`, file-236). `undefined`, with nothing
+   * read, for every other chunk: it goes to the store.
+   */
+  private async _writeDirect(
+    call: Call,
+    written: () => void,
+    record: ChunkedUploadRecord,
+    offset: number,
+  ): Promise<{ readonly answer: unknown } | undefined> {
+    const { request, route, uploader } = call;
+    const limitBytes = route.options.chunkSizeBytes;
+    const { bodyStream } = request;
+    const bytes = bodyStream === undefined ? this._bytesOf(request) : undefined;
+    // Without a `Content-Length` nobody knows whether the chunk fills a part.
+    const sizeBytes = bytes?.length ?? Number(request.headers['content-length'] ?? 0);
+    if (
+      offset !== record.offsetBytes ||
+      record.state !== 'uploading' ||
+      sizeBytes > limitBytes ||
+      !directParts.fits(record, offset, sizeBytes)
+    ) {
+      return undefined;
+    }
+    const expiresAtMs = (await uploader.now()) + uploader.settings.expiresInMs;
+    const result = await directParts.write(uploader, record, {
+      startBytes: offset,
+      sizeBytes,
+      stream: this._limited(bodyStream ?? Readable.from([bytes]), limitBytes),
+      expiresAtMs,
+    });
+    if (result === undefined) {
+      return undefined;
+    }
+    written();
+    if (result.kind === 'lost') {
+      const { sizeBytes: length, digest } = result;
+      const now = await this._find(call);
+      return { answer: await this._repeat(call, now, { offset, length, digest }) };
+    }
+    return { answer: await this._streamed(call, record, expiresAtMs, result) };
   }
 
   /**
@@ -569,12 +624,29 @@ class UploadFlow {
       const now = await this._find(call);
       return this._repeat(call, now, { offset, length: bytes.length, digest });
     }
+    return this._streamed(call, record, expiresAtMs, { ...result, shouldCut: true });
+  }
+
+  /**
+   * After a chunk that was written as it arrived: a failure of its bytes is thrown (what came
+   * before it is kept, the client finds it with `HEAD`), else the chunk is accepted.
+   */
+  private async _streamed(
+    call: Call,
+    record: ChunkedUploadRecord,
+    expiresAtMs: number,
+    result: ChunkStreamWritten & { readonly shouldCut: boolean },
+  ): Promise<unknown> {
+    const { uploader } = call;
+    const { sizeBytes, shouldCut } = result;
+    const offset = record.offsetBytes;
+    const offsetBytes = offset + sizeBytes;
     if (result.failure !== undefined) {
-      // The bytes before it are kept; the client finds them with HEAD. The parts they fill are cut
-      // now, as after a whole chunk, so they do not wait on disk for the next one (file-250).
-      const offsetBytes = offset + result.sizeBytes;
+      // The parts the kept bytes fill are cut now, as after a whole chunk, so they do not wait on
+      // disk for the next one (file-250).
       if (
-        result.sizeBytes > 0 &&
+        shouldCut &&
+        sizeBytes > 0 &&
         record.multipart !== undefined &&
         offsetBytes < record.lengthBytes
       ) {
@@ -585,23 +657,31 @@ class UploadFlow {
     if (result.isPastLength) {
       throw new ChunkPastLengthError({ lengthBytes: record.lengthBytes });
     }
-    if (result.sizeBytes === 0) {
+    if (sizeBytes === 0) {
       return record.offsetBytes === record.lengthBytes
         ? this._complete(call, record)
         : this._accepted(call, record);
     }
-    return this._appended(call, {
-      ...record,
-      offsetBytes: offset + result.sizeBytes,
-      expiresAtMs,
-      lastStartBytes: offset,
-      lastDigest: result.digest,
-    });
+    return this._appended(
+      call,
+      {
+        ...record,
+        offsetBytes,
+        expiresAtMs,
+        lastStartBytes: offset,
+        lastDigest: result.digest,
+      },
+      shouldCut,
+    );
   }
 
   /** After a chunk was appended: the parts it fills are cut, the last one completes the upload. */
-  private async _appended(call: Call, next: ChunkedUploadRecord): Promise<unknown> {
-    if (next.multipart !== undefined && next.offsetBytes < next.lengthBytes) {
+  private async _appended(
+    call: Call,
+    next: ChunkedUploadRecord,
+    shouldCut = true,
+  ): Promise<unknown> {
+    if (shouldCut && next.multipart !== undefined && next.offsetBytes < next.lengthBytes) {
       // The completion writes the parts of the last chunk itself.
       await partCutter.cutQuietly(call.uploader, next, next.multipart);
     }
