@@ -71,6 +71,18 @@ class CoverController {
     seen.file = file;
     return Promise.resolve({ key: file.key });
   }
+
+  @DirectUpload({
+    path: '/shared',
+    bucket: 'uploads',
+    keyOf: () => 'shared/latest',
+    owner: (ctx) => ctx.get(HTTP_REQUEST).headers['user'],
+  })
+  @Output('unknown')
+  shared(file: DirectFile): Promise<void> {
+    seen.file = file;
+    return Promise.resolve();
+  }
 }
 
 let base = '';
@@ -269,6 +281,29 @@ describe('@DirectUpload', () => {
     assert.equal(hook.calls.filter((i) => i.op === 'save').length, 2);
   });
 
+  test('[file-t329] a repeated completion with another name in the upload id is 404: the name was checked once, with its file', async () => {
+    const link = (await (
+      await sign('', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+    ).json()) as DirectUploadLink;
+    await put(link, PNG);
+    const first = await complete('', link.uploadId);
+    assert.equal(first.status, 200);
+    await first.arrayBuffer();
+    delete seen.file;
+    const id = link.uploadId.split('.')[0] ?? '';
+    const renamed = `${id}.${Buffer.from('x.html').toString('base64url')}`;
+    const refused = await complete('', renamed);
+    assert.equal(refused.status, 404);
+    await refused.arrayBuffer();
+    // The link still writes: the bytes sent again do not complete under another name either.
+    await put(link, PNG);
+    const again = await complete('', renamed);
+    assert.equal(again.status, 404);
+    await again.arrayBuffer();
+    assert.equal(seen.file, undefined);
+    assert.equal(hook.calls.filter((i) => i.op === 'save').length, 1);
+  });
+
   test('[file-t154] moves the checked bytes, not what the link wrote while the checks ran', async () => {
     const link = (await (
       await sign('', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
@@ -321,6 +356,215 @@ describe('@DirectUpload', () => {
     const again = await complete('/plain', link.uploadId);
     assert.equal(again.status, 409);
     await again.arrayBuffer();
+  });
+
+  test('[file-t335] completions of one upload at once all give the file, and so does a later one', async () => {
+    for (let round = 0; round < 6; round++) {
+      const link = (await (
+        await sign('/plain', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+      ).json()) as DirectUploadLink;
+      await put(link, PNG);
+      const both = await Promise.all([1, 2, 3].map(() => complete('/plain', link.uploadId)));
+      const later = await complete('/plain', link.uploadId);
+      testMatch.same(
+        [...both, later].map((r) => r.status),
+        [200, 200, 200, 200],
+      );
+      await Promise.all([...both, later].map((r) => r.arrayBuffer()));
+    }
+  });
+
+  test('[file-t336] a file that lands under the key once the marker is written: the same bytes are the upload, others are 409 and stay', async () => {
+    const bucket = buckets.get('uploads');
+    const copy = bucket.copy.bind(bucket);
+    const landing: { bytes: Buffer } = { bytes: PNG };
+    Object.defineProperty(bucket, 'copy', {
+      configurable: true,
+      value: async (...args: Parameters<typeof bucket.copy>) => {
+        if (args[1].startsWith('plain/')) {
+          await bucket.put(args[1], landing.bytes, { contentType: 'image/png' });
+        }
+        return copy(...args);
+      },
+    });
+    onTestFinished(() => {
+      delete (bucket as { copy?: unknown }).copy;
+    });
+    const other = Buffer.alloc(PNG.length, 1);
+    for (const [bytes, status] of [
+      [PNG, 200],
+      [other, 409],
+    ] as const) {
+      landing.bytes = bytes;
+      const link = (await (
+        await sign('/plain', { name: 'c.png', mediaType: 'image/png', sizeBytes: PNG.length })
+      ).json()) as DirectUploadLink;
+      await put(link, PNG);
+      for (const done of [
+        await complete('/plain', link.uploadId),
+        await complete('/plain', link.uploadId),
+      ]) {
+        assert.equal(done.status, status);
+        await done.arrayBuffer();
+      }
+      const id = link.uploadId.split('.')[0] ?? '';
+      assert.deepEqual(Buffer.from(await bucket.read(`plain/${id}`)), bytes);
+    }
+  });
+
+  /** Sends `bytes` through the route whose uploads share one key; the upload id. */
+  const send = async (bytes: Uint8Array, user: string): Promise<string> => {
+    const link = (await (
+      await sign(
+        '/shared',
+        { name: 's.png', mediaType: 'image/png', sizeBytes: bytes.length },
+        user,
+      )
+    ).json()) as DirectUploadLink;
+    await put(link, bytes);
+    return link.uploadId;
+  };
+
+  test('[file-t337] an upload whose copy failed never gets the file another upload put under a shared key, and keeps its own', async () => {
+    const bucket = buckets.get('uploads');
+    const theirs = Buffer.concat([PNG, Buffer.from('theirs')]);
+    const [a, b] = [await send(PNG, 'u1'), await send(theirs, 'u2')];
+    const copy = bucket.copy.bind(bucket);
+    let isFailing = true;
+    Object.defineProperty(bucket, 'copy', {
+      configurable: true,
+      value: (...args: Parameters<typeof bucket.copy>) =>
+        isFailing && args[1] === 'shared/latest'
+          ? Promise.reject(new TypeError('the storage fails'))
+          : copy(...args),
+    });
+    onTestFinished(() => {
+      delete (bucket as { copy?: unknown }).copy;
+    });
+    assert.equal((await complete('/shared', a, 'u1')).status, 500);
+    isFailing = false;
+    assert.equal((await complete('/shared', b, 'u2')).status, 204);
+    delete seen.file;
+    // Every repeat is refused, also the one after a refusal; the object of A stays.
+    for (let round = 0; round < 2; round++) {
+      assert.equal((await complete('/shared', a, 'u1')).status, 409);
+    }
+    assert.equal(seen.file, undefined);
+    assert.deepEqual(Buffer.from(await bucket.read('shared/latest')), theirs);
+    const kept = (await bucket.list({ prefix: 'incoming/' })).items.filter(
+      (i) => i.size === PNG.length,
+    );
+    assert.equal(kept.length, 1);
+    // B's own repeat still gets its file; once the key is free, A's completes.
+    assert.equal((await complete('/shared', b, 'u2')).status, 204);
+    await bucket.delete('shared/latest');
+    assert.equal((await complete('/shared', a, 'u1')).status, 204);
+    assert.deepEqual(Buffer.from(await bucket.read('shared/latest')), PNG);
+    // Now B's file is gone, and A's is under its key: it is not B's.
+    assert.equal((await complete('/shared', b, 'u2')).status, 409);
+  });
+
+  test('[file-t338] a marker without the tag of its file (written before the copy, or by an older version) needs the sent object', async () => {
+    const bucket = buckets.get('uploads');
+    const a = await send(PNG, 'u1');
+    assert.equal((await complete('/shared', a, 'u1')).status, 204);
+    const marker = (await bucket.list({ prefix: 'incoming/' })).items.find((i) =>
+      i.key.endsWith('.done'),
+    );
+    assert.ok(marker !== undefined);
+    const old = JSON.stringify({ key: 'shared/latest', name: 's.png' });
+    await bucket.put(marker.key, old, { contentType: 'application/json' });
+    // Nothing tells whose file is under the key.
+    assert.equal((await complete('/shared', a, 'u1')).status, 404);
+    // The crash between the copy and the marker: the object is still there and its bytes tell.
+    await bucket.put(marker.key.slice(0, -'.done'.length), PNG, { contentType: 'image/png' });
+    assert.equal((await complete('/shared', a, 'u1')).status, 204);
+    assert.equal((await complete('/shared', a, 'u1')).status, 204);
+  });
+
+  test('[file-t339] a tag that copy does not give is taken from the file; without any the repeat is 404, never the file of another upload', async () => {
+    const bucket = buckets.get('uploads');
+    const copy = bucket.copy.bind(bucket);
+    const stat = bucket.stat.bind(bucket);
+    let hasTag = true;
+    let prefix = '';
+    Object.defineProperty(bucket, 'copy', {
+      configurable: true,
+      value: async (...args: Parameters<typeof bucket.copy>) => {
+        const made = await copy(...args);
+        return { ...made, etag: prefix === '' ? '' : made.etag };
+      },
+    });
+    Object.defineProperty(bucket, 'stat', {
+      configurable: true,
+      value: async (...args: Parameters<typeof bucket.stat>) => {
+        const info = await stat(...args);
+        return { ...info, etag: hasTag ? `${prefix}${info.etag}` : '' };
+      },
+    });
+    onTestFinished(() => {
+      delete (bucket as { copy?: unknown }).copy;
+      delete (bucket as { stat?: unknown }).stat;
+    });
+    const theirs = Buffer.concat([PNG, Buffer.from('theirs')]);
+    for (const [tag, weak, own, others] of [
+      [true, '', 204, 409],
+      [true, 'W/', 204, 409],
+      [false, '', 404, 404],
+    ] as const) {
+      hasTag = tag;
+      prefix = weak;
+      const a = await send(PNG, 'u1');
+      assert.equal((await complete('/shared', a, 'u1')).status, 204);
+      assert.equal((await complete('/shared', a, 'u1')).status, own);
+      await bucket.delete('shared/latest');
+      const b = await send(theirs, 'u2');
+      assert.equal((await complete('/shared', b, 'u2')).status, 204);
+      assert.equal((await complete('/shared', a, 'u1')).status, others);
+      await bucket.delete('shared/latest');
+    }
+  });
+
+  test('[file-t340] a file that takes the freed key before its tag is read is never taken for the one moved', async () => {
+    const bucket = buckets.get('uploads');
+    const copy = bucket.copy.bind(bucket);
+    const stat = bucket.stat.bind(bucket);
+    const theirs = Buffer.concat([PNG, Buffer.from('theirs')]);
+    let isMoved = false;
+    let isTaken = true;
+    Object.defineProperty(bucket, 'copy', {
+      configurable: true,
+      value: async (...args: Parameters<typeof bucket.copy>) => {
+        const made = await copy(...args);
+        isMoved ||= args[1] === 'shared/latest';
+        return { ...made, etag: '' };
+      },
+    });
+    Object.defineProperty(bucket, 'stat', {
+      configurable: true,
+      value: async (...args: Parameters<typeof bucket.stat>) => {
+        if (isMoved && args[0] === 'shared/latest') {
+          isMoved = false;
+          await bucket.delete(args[0]);
+          if (isTaken) {
+            await bucket.put(args[0], theirs, { contentType: 'image/png' });
+          }
+        }
+        return stat(...args);
+      },
+    });
+    onTestFinished(() => {
+      delete (bucket as { copy?: unknown }).copy;
+      delete (bucket as { stat?: unknown }).stat;
+    });
+    // Another file under the key, then none.
+    for (const taken of [true, false]) {
+      isTaken = taken;
+      const id = await send(PNG, 'u1');
+      assert.equal((await complete('/shared', id, 'u1')).status, 204);
+      assert.equal((await complete('/shared', id, 'u1')).status, 404);
+      await bucket.delete('shared/latest');
+    }
   });
 
   test('[file-t103] stops the start when a route uploads to a bucket that signs no links', async () => {

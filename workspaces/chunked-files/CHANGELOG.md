@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13 (2026-12-25)
+
+file: direct uploads, scans and markers hold on parallel calls and failures
+
 ## 0.1.12 (2026-12-24)
 
 floors raised

@@ -12,7 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-import { config, DeveloperError } from '@leyyo/core';
+import { config, DeveloperError, logger } from '@leyyo/core';
 import {
   canRemoveUpload,
   type ChunkCompletion,
@@ -23,6 +23,7 @@ import {
   type ChunkWrite,
 } from '@leyyo/file-chunked';
 import { ChunkedFilesConfig } from './config/chunked-files.config.ts';
+import { fileOwner } from './file-owner.ts';
 import type {
   ChunkStreamWrite,
   ChunkStreamWritten,
@@ -36,18 +37,37 @@ interface Entry {
   readonly parts: readonly ChunkPart[];
 }
 
-/** A chunk file of an upload: `<start>.chunk`, or `<start>.open` while it arrives. */
+/** A chunk file of an upload: `<start>.chunk`, or `<start>.<owner>.open` while it arrives. */
 interface ChunkFile {
   readonly path: string;
   readonly start: number;
   readonly end: number;
 }
 
+const log = logger.named('leyyo.file.chunked.FilesChunkStore');
+
 /** The ids the uploader makes (base64url); anything else names no folder. */
 const ID = /^[\w-]+$/;
 const RECORD = 'upload.json';
 const CHUNK = /^(\d+)\.chunk$/;
-const OPEN = /^(\d+)\.open$/;
+const OPEN = /^(\d+)(?:\.[\w-]+)?\.open$/;
+/** What the folder of an upload whose record is damaged is renamed with; no id has a dot. */
+const DAMAGED = '.damaged';
+
+/** The most records read at once, so a folder of many uploads never uses up the open files. */
+const MAX_OPEN_RECORDS = 32;
+
+/**
+ * `undefined` for a file or a folder that does not exist. Any other failure (EMFILE, EIO, EACCES)
+ * is thrown: taken for "no such upload", it would answer 404 or give up an upload that is whole.
+ */
+function whenMissing(e: unknown): undefined {
+  const { code } = e as NodeJS.ErrnoException;
+  if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+    throw e;
+  }
+  return undefined;
+}
 
 /** The largest chunk: one file, so only the body the server reads into memory limits it. */
 const MAX_CHUNK_BYTES = 1_073_741_824;
@@ -192,7 +212,11 @@ class FilesChunkStoreImpl implements FilesChunkStore {
 
   open(): Promise<void> {
     // Several uploaders may open one store: the folder is checked and recovered once.
-    this._opening ??= this._open();
+    this._opening ??= this._open().catch((e: unknown) => {
+      // The next open tries again: the volume may be there by then.
+      this._opening = undefined;
+      throw e;
+    });
     return this._opening;
   }
 
@@ -206,7 +230,10 @@ class FilesChunkStoreImpl implements FilesChunkStore {
   }
 
   async countActive(callerKey: string, nowMs: number): Promise<number> {
-    const records = await this._records();
+    // A record that cannot be read fails the count: the limit of a caller never lets one more in.
+    const records = await this._records((e) => {
+      throw e;
+    });
     return records.filter(
       (r) => r.callerKey === callerKey && r.state === 'uploading' && r.expiresAtMs > nowMs,
     ).length;
@@ -220,7 +247,7 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       }
       // The chunk first: a crash before the record moves leaves a file at the old offset, which
       // is never read and is replaced by the chunk that comes there.
-      await this._replace(this._chunkPath(id, write.startBytes, 'chunk'), write.bytes);
+      await this._replace(this._chunkPath(id, write.startBytes), write.bytes);
       await this._save(
         this._movedTo(entry, write.startBytes + write.bytes.length, {
           startBytes: write.chunkStartBytes ?? write.startBytes,
@@ -258,52 +285,9 @@ class FilesChunkStoreImpl implements FilesChunkStore {
       const record = { ...found.record, expiresAtMs: write.expiresAtMs };
       const entry: Entry = { ...found, record };
       await this._save(entry);
-      const path = this._chunkPath(id, write.startBytes, 'open');
-      const room = entry.record.lengthBytes - write.startBytes;
-      const hash = write.chunk?.hash ?? createHash('sha256');
-      let takenBytes = 0;
-      let isPastLength = false;
-      let failure: unknown;
-      const handle = await openFile(path, 'w');
-      const writer = new OpenChunkWriter(handle, hash);
-      try {
-        try {
-          for await (const piece of write.bytes) {
-            const left = room - takenBytes;
-            const kept = piece.length > left ? piece.subarray(0, left) : piece;
-            takenBytes += kept.length;
-            const waited = writer.add(kept);
-            if (waited !== undefined) {
-              await waited;
-            }
-            if (kept.length < piece.length) {
-              isPastLength = true;
-              break;
-            }
-          }
-        } finally {
-          // What arrived before a source failed is written too.
-          await writer.end();
-        }
-      } catch (e) {
-        failure = e;
-      } finally {
-        await handle.close();
-      }
-      const { sizeBytes } = writer;
-      const digest = hash.digest('hex');
-      if (sizeBytes === 0) {
-        await rm(path, { force: true });
-      } else {
-        await rename(path, this._chunkPath(id, write.startBytes, 'chunk'));
-        await this._save(
-          this._movedTo(entry, write.startBytes + sizeBytes, {
-            startBytes: write.chunk?.startBytes ?? write.startBytes,
-            digest,
-          }),
-        );
-      }
-      return { sizeBytes, digest, isPastLength, ...(failure === undefined ? {} : { failure }) };
+      return fileOwner.writing(this._openPath(id, write.startBytes), () =>
+        this._appendOpen(entry, write),
+      );
     });
   }
 
@@ -360,13 +344,20 @@ class FilesChunkStoreImpl implements FilesChunkStore {
    */
   async *chunks(id: string, fromBytes = 0): AsyncIterable<Uint8Array> {
     const offset = (await this._read(id))?.record.offsetBytes ?? 0;
+    let position: number | undefined;
     for (const chunk of await this._chunkFiles(id, CHUNK)) {
-      if (chunk.end > fromBytes && chunk.start < offset) {
-        const start = Math.max(0, fromBytes - chunk.start);
+      if (chunk.end > (position ?? fromBytes) && chunk.start < offset) {
+        if (position !== undefined && chunk.start > position) {
+          // Bytes are missing: nothing of a later chunk, so the file never closes over the gap.
+          return;
+        }
+        // Each byte once, also when a chunk file reaches into the next one.
+        const start = Math.max(0, (position ?? fromBytes) - chunk.start);
         const end = Math.min(chunk.end, offset) - chunk.start - 1;
         if (start > end) {
           continue;
         }
+        position = chunk.start + end + 1;
         for await (const piece of createReadStream(chunk.path, {
           start,
           end,
@@ -447,7 +438,8 @@ class FilesChunkStoreImpl implements FilesChunkStore {
   }
 
   async expired(nowMs: number, limit: number): Promise<readonly string[]> {
-    const records = await this._records();
+    // One that cannot be read now is left for the next sweep.
+    const records = await this._records(() => undefined);
     return records
       .filter((r) => canRemoveUpload(r, nowMs, true))
       .slice(0, limit)
@@ -487,33 +479,104 @@ class FilesChunkStoreImpl implements FilesChunkStore {
   /**
    * What a crash or a kill left: temporary files are dropped; the open chunk of an upload at its
    * offset is kept (its bytes count, `HEAD` answers after them), any other open chunk is dropped.
+   * A file another process still writes (a pod on the same volume) is not touched (`fileOwner`).
    */
   private async _recover(): Promise<void> {
     for (const id of await readdir(this._dir())) {
-      if (!ID.test(id)) {
-        continue;
-      }
-      const names = await readdir(this._dirOf(id)).catch((): string[] => []);
-      for (const name of names.filter((n) => n.endsWith('.tmp'))) {
-        await rm(join(this._dirOf(id), name), { force: true });
-      }
-      const entry = await this._read(id);
-      for (const open of await this._chunkFiles(id, OPEN)) {
-        const room = entry === undefined ? 0 : entry.record.lengthBytes - open.start;
-        const sizeBytes = Math.min(open.end - open.start, room);
-        if (entry?.record.state !== 'uploading' || entry.record.offsetBytes !== open.start) {
-          await rm(open.path, { force: true });
-        } else if (sizeBytes > 0) {
-          await truncate(open.path, sizeBytes);
-          await rename(open.path, this._chunkPath(id, open.start, 'chunk'));
-          // The digest of a cut chunk is unknown: a repeat of it is answered as a new chunk.
-          const chunk = { startBytes: open.start, digest: undefined };
-          await this._save(this._movedTo(entry, open.start + sizeBytes, chunk));
-        } else {
-          await rm(open.path, { force: true });
+      if (ID.test(id)) {
+        try {
+          await this._recoverUpload(id);
+        } catch (e) {
+          // One upload that cannot be read stops neither the start nor the others.
+          log.warn('an upload of the chunk store could not be recovered; it is left as it is', {
+            store: this._name,
+            upload: id,
+            error: e,
+          });
         }
       }
     }
+  }
+
+  private async _recoverUpload(id: string): Promise<void> {
+    // Read first: nothing of an upload is dropped while its record cannot be read.
+    const entry = await this._read(id);
+    const names = (await readdir(this._dirOf(id)).catch(whenMissing)) ?? [];
+    for (const name of names.filter((n) => n.endsWith('.tmp'))) {
+      const path = join(this._dirOf(id), name);
+      if (await fileOwner.isLeft(path)) {
+        await rm(path, { force: true });
+      }
+    }
+    for (const open of await this._chunkFiles(id, OPEN)) {
+      if (!(await fileOwner.isLeft(open.path))) {
+        continue;
+      }
+      const room = entry === undefined ? 0 : entry.record.lengthBytes - open.start;
+      const sizeBytes = Math.min(open.end - open.start, room);
+      if (entry?.record.state !== 'uploading' || entry.record.offsetBytes !== open.start) {
+        await rm(open.path, { force: true });
+      } else if (sizeBytes > 0) {
+        await truncate(open.path, sizeBytes);
+        await rename(open.path, this._chunkPath(id, open.start));
+        // The digest of a cut chunk is unknown: a repeat of it is answered as a new chunk.
+        const chunk = { startBytes: open.start, digest: undefined };
+        await this._save(this._movedTo(entry, open.start + sizeBytes, chunk));
+      } else {
+        await rm(open.path, { force: true });
+      }
+    }
+  }
+
+  /** Writes the open chunk of `appendStream` as its bytes arrive, then moves the offset. */
+  private async _appendOpen(entry: Entry, write: ChunkStreamWrite): Promise<ChunkStreamWritten> {
+    const { id } = entry.record;
+    const path = this._openPath(id, write.startBytes);
+    const room = entry.record.lengthBytes - write.startBytes;
+    const hash = write.chunk?.hash ?? createHash('sha256');
+    let takenBytes = 0;
+    let isPastLength = false;
+    let failure: unknown;
+    const handle = await openFile(path, 'w');
+    const writer = new OpenChunkWriter(handle, hash);
+    try {
+      try {
+        for await (const piece of write.bytes) {
+          const left = room - takenBytes;
+          const kept = piece.length > left ? piece.subarray(0, left) : piece;
+          takenBytes += kept.length;
+          const waited = writer.add(kept);
+          if (waited !== undefined) {
+            await waited;
+          }
+          if (kept.length < piece.length) {
+            isPastLength = true;
+            break;
+          }
+        }
+      } finally {
+        // What arrived before a source failed is written too.
+        await writer.end();
+      }
+    } catch (e) {
+      failure = e;
+    } finally {
+      await handle.close();
+    }
+    const { sizeBytes } = writer;
+    const digest = hash.digest('hex');
+    if (sizeBytes === 0) {
+      await rm(path, { force: true });
+    } else {
+      await rename(path, this._chunkPath(id, write.startBytes));
+      await this._save(
+        this._movedTo(entry, write.startBytes + sizeBytes, {
+          startBytes: write.chunk?.startBytes ?? write.startBytes,
+          digest,
+        }),
+      );
+    }
+    return { sizeBytes, digest, isPastLength, ...(failure === undefined ? {} : { failure }) };
   }
 
   /** Whether the upload takes a chunk at `startBytes`. */
@@ -635,9 +698,46 @@ class FilesChunkStoreImpl implements FilesChunkStore {
 
   private async _read(id: string): Promise<Entry | undefined> {
     const text = ID.test(id)
-      ? await readFile(join(this._dirOf(id), RECORD), 'utf8').catch(() => undefined)
+      ? await readFile(join(this._dirOf(id), RECORD), 'utf8').catch(whenMissing)
       : undefined;
-    return text === undefined ? undefined : (JSON.parse(text) as Entry);
+    return text === undefined ? undefined : (this._parse(id, text) ?? this._setAside(id));
+  }
+
+  /** The entry of a record's text; `undefined` when it is not whole (a power loss, an edit). */
+  private _parse(id: string, text: string): Entry | undefined {
+    try {
+      const entry = JSON.parse(text) as Partial<Entry> | null;
+      const record = entry?.record as Partial<ChunkedUploadRecord> | undefined;
+      return record?.id === id &&
+        typeof record.offsetBytes === 'number' &&
+        typeof record.lengthBytes === 'number' &&
+        Array.isArray(entry?.parts)
+        ? (entry as Entry)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Renames the folder of an upload whose record is damaged, so it stops neither the count of a
+   * caller's uploads nor the sweep nor the start; its chunks stay there for a person to look at.
+   */
+  private async _setAside(id: string): Promise<undefined> {
+    const path = `${this._dirOf(id)}${DAMAGED}`;
+    try {
+      await rename(this._dirOf(id), path);
+    } catch (e) {
+      // Another call set it aside.
+      whenMissing(e);
+      return;
+    }
+    log.error('the record of an upload is damaged; its folder was set aside', {
+      store: this._name,
+      upload: id,
+      folder: path,
+    });
+    return undefined;
   }
 
   private _save(entry: Entry): Promise<void> {
@@ -646,25 +746,33 @@ class FilesChunkStoreImpl implements FilesChunkStore {
 
   /** Writes a file under a name of its own and renames it, so nobody reads half of it. */
   private async _replace(path: string, content: string | Uint8Array): Promise<void> {
-    const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, content);
-    await rename(temp, path);
+    const temp = `${path}.${fileOwner.tag}.${randomUUID()}.tmp`;
+    await fileOwner.writing(temp, async () => {
+      await writeFile(temp, content);
+      await rename(temp, path);
+    });
   }
 
-  private async _records(): Promise<ChunkedUploadRecord[]> {
+  /** The records of every upload, `MAX_OPEN_RECORDS` read at once; `onFailure` for one that fails. */
+  private async _records(onFailure: (e: unknown) => undefined): Promise<ChunkedUploadRecord[]> {
     const ids = await readdir(this._dir());
-    const entries = await Promise.all(ids.map((id) => this._read(id)));
-    return entries.flatMap((e) => (e === undefined ? [] : [e.record]));
+    const records: ChunkedUploadRecord[] = [];
+    for (let at = 0; at < ids.length; at += MAX_OPEN_RECORDS) {
+      const batch = ids.slice(at, at + MAX_OPEN_RECORDS);
+      const entries = await Promise.all(batch.map((id) => this._read(id).catch(onFailure)));
+      records.push(...entries.flatMap((e) => (e === undefined ? [] : [e.record])));
+    }
+    return records;
   }
 
   /** The chunk files of an upload whose names match `pattern`, in the order of their starts. */
   private async _chunkFiles(id: string, pattern: RegExp): Promise<ChunkFile[]> {
-    const names = await readdir(this._dirOf(id)).catch((): string[] => []);
+    const names = (await readdir(this._dirOf(id)).catch(whenMissing)) ?? [];
     const files: ChunkFile[] = [];
     for (const name of names) {
       const start = pattern.exec(name)?.[1];
       const path = join(this._dirOf(id), name);
-      const info = start === undefined ? undefined : await stat(path).catch(() => undefined);
+      const info = start === undefined ? undefined : await stat(path).catch(whenMissing);
       if (start !== undefined && info !== undefined) {
         files.push({ path, start: Number(start), end: Number(start) + info.size });
       }
@@ -672,8 +780,13 @@ class FilesChunkStoreImpl implements FilesChunkStore {
     return files.sort((a, b) => a.start - b.start);
   }
 
-  private _chunkPath(id: string, startBytes: number, kind: 'chunk' | 'open'): string {
-    return join(this._dirOf(id), `${String(startBytes)}.${kind}`);
+  private _chunkPath(id: string, startBytes: number): string {
+    return join(this._dirOf(id), `${String(startBytes)}.chunk`);
+  }
+
+  /** The open chunk this process writes. */
+  private _openPath(id: string, startBytes: number): string {
+    return join(this._dirOf(id), `${String(startBytes)}.${fileOwner.tag}.open`);
   }
 
   /**

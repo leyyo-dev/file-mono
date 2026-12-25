@@ -16,12 +16,15 @@ import type { ChunkedUploader } from './chunked-uploader.ts';
 import { claimKeeper } from './claim-keeper.ts';
 import { partCutter } from './part-cutter.ts';
 import { StallDeadline } from './stall-deadline.ts';
+import { stagedKey } from './staged-key.ts';
 import type { ChunkedUploadRecord } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.ChunkAssembler');
 
 /** The media type of a file whose type was not declared. */
 const UNKNOWN_TYPE = 'application/octet-stream';
+/** The largest object S3 copies in one request; a larger one is streamed through the pod. */
+const COPY_MAX_BYTES = 5 * 1024 ** 3;
 
 /** Where an upload is put together: its uploader, the form of its route and its key. */
 export interface AssemblyTarget {
@@ -36,6 +39,8 @@ export interface Written {
   readonly head: Uint8Array;
   readonly sizeBytes: number;
   readonly key?: string;
+  /** The staged object, while it is there: its file goes, or went, to a key others may share. */
+  readonly stagedKey?: string;
   readonly bytes?: Uint8Array;
   readonly path?: string;
   /**
@@ -70,7 +75,12 @@ class ChunkAssembler {
         const object = await deadline.bound(
           partCutter.assemble(target.uploader, record, multipart, { headBytes, deadline }),
         );
-        return { ...object, key: multipart.key, isNative: true };
+        return {
+          ...object,
+          key: multipart.key,
+          isNative: true,
+          ...(stagedKey.isStaged(multipart.key) ? { stagedKey: multipart.key } : {}),
+        };
       } catch (error) {
         deadline.cancel(error);
         throw BaseError.cast(error);
@@ -92,6 +102,31 @@ class ChunkAssembler {
   /** The key of the object of an upload in the target bucket: the route's `keyOf`, else its id. */
   keyOf(target: AssemblyTarget, upload: ChunkedUploadInfo): string {
     return target.keyOf === undefined ? upload.id : target.keyOf(upload);
+  }
+
+  /**
+   * Copies a staged object to the key of the route, once its content passed the rules; the staged
+   * one stays until `cleanUp`. Anything else is given back as it is.
+   */
+  async publish(
+    target: AssemblyTarget,
+    record: ChunkedUploadRecord,
+    written: Written,
+    contentType: string,
+  ): Promise<Written> {
+    const from = written.stagedKey;
+    if (from === undefined) {
+      return written;
+    }
+    const bucket = target.uploader.target;
+    const { id, metadata, owner } = record;
+    const key = this.keyOf(target, { id, metadata, owner });
+    if (written.sizeBytes > COPY_MAX_BYTES) {
+      await bucket.put(key, (await bucket.get(from)).body, { contentType });
+    } else {
+      await bucket.copy(from, key);
+    }
+    return { ...written, key };
   }
 
   /** The media type the client declared: `filetype` of the metadata, else `type`. */
@@ -166,21 +201,35 @@ class ChunkAssembler {
 
   /**
    * After the handler: a temp file goes unless it was moved; the object of a failed completion
-   * goes from the bucket too.
+   * goes from the bucket too, unless its key is shared: another upload may have written it. A
+   * staged object goes; one of native parts stays for the repeat of a failed completion
+   * (`dropStaged` after a finished one).
    */
   async cleanUp(target: AssemblyTarget, written: Written, isDone: boolean): Promise<void> {
     try {
       if (written.path !== undefined) {
         await rm(written.path, { force: true });
       }
-      if (!isDone && written.key !== undefined && written.isNative !== true) {
-        await target.uploader.target.delete(written.key);
+      const bucket = target.uploader.target;
+      if (written.stagedKey !== undefined) {
+        if (written.isNative !== true) {
+          await bucket.delete(written.stagedKey);
+        }
+      } else if (!isDone && written.key !== undefined && written.isNative !== true) {
+        await bucket.delete(written.key);
       }
     } catch (e) {
       log.warn('a file of a chunked upload could not be removed', {
         uploader: target.uploader.name,
         error: e,
       });
+    }
+  }
+
+  /** After a finished completion: the staged object of native parts goes. */
+  async dropStaged(target: AssemblyTarget, written: Written): Promise<void> {
+    if (written.stagedKey !== undefined && written.isNative === true) {
+      await this.cleanUp(target, { ...written, isNative: false }, true);
     }
   }
 
@@ -368,11 +417,10 @@ class ChunkAssembler {
     chunks: AsyncIterable<Uint8Array>,
   ): Promise<Written> {
     const bucket = target.uploader.target;
-    const key = this.keyOf(target, {
-      id: record.id,
-      metadata: record.metadata,
-      owner: record.owner,
-    });
+    const { id, metadata, owner } = record;
+    const finalKey = this.keyOf(target, { id, metadata, owner });
+    const isStaged = stagedKey.isShared(id, finalKey);
+    const key = isStaged ? stagedKey.create(id) : finalKey;
     const { lengthBytes } = record;
     const iterator = chunks[Symbol.asyncIterator]();
     const deadline = this._deadline(target, record);
@@ -411,12 +459,12 @@ class ChunkAssembler {
       body = Readable.from(source(), { objectMode: false });
       const consumed = finished(body, { cleanup: true });
       const input = body;
-      const putting = Promise.resolve().then(() => bucket.put(key, input, { contentType }));
+      const putting = Promise.resolve().then(() => bucket.put(key, input, { contentType, signal }));
       await deadline.bound(Promise.all([consumed, putting]));
       if (sizeBytes !== lengthBytes) {
         throw new ChunkedUploadCorruptError({ lengthBytes });
       }
-      return { head: head.bytes, sizeBytes, key };
+      return { head: head.bytes, sizeBytes, key, ...(isStaged ? { stagedKey: key } : {}) };
     } catch (failure) {
       deadline.cancel(failure);
       body?.destroy();

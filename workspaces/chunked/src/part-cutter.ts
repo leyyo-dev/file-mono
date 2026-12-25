@@ -6,6 +6,7 @@ import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
 import { ChunkedUploadCorruptError } from './errors/chunked-upload-corrupt.error.ts';
 import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.error.ts';
 import { StallDeadline } from './stall-deadline.ts';
+import { stagedKey } from './staged-key.ts';
 import type { ChunkPart, ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
 
 const log = logger.named('leyyo.file.chunked.PartCutter');
@@ -160,10 +161,10 @@ class PartCutter {
    * Writes the full parts the store holds the chunks of to the bucket, each kept in the store with
    * its chunks dropped; with `isLast` the rest too, as the last part. Gives every part, by number.
    * Each part read and written renews `deadline`; a read or a part write that stalls past it is
-   * left behind and the cut fails with the deadline's reason (`putPart` takes no signal, so a late
-   * write of that part may still land; the cursor check below keeps it out of a later part, and a
-   * cut of the same pod waits for it, at most half the lease, before it writes that number again;
-   * a write still hung after that, or one of another pod, may still land over the part).
+   * left behind and the cut fails with the deadline's reason, and `putPart` gets its signal, so the
+   * request is cut. A write the storage had already taken may still land; the cursor check below
+   * keeps it out of a later part, and a cut of the same pod waits for a driver that has not let go
+   * yet, at most half the lease, before it writes that number again.
    */
   async cut(
     uploader: ChunkedUploader,
@@ -288,6 +289,7 @@ class PartCutter {
       await bucket.completeMultipart(
         upload,
         parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag, sizeBytes: p.sizeBytes })),
+        { signal },
       );
       deadline.renew();
     } catch (e) {
@@ -321,7 +323,8 @@ class PartCutter {
 
   /**
    * Aborts the named multipart upload. Expiry and termination cannot prove which upload wrote
-   * the object at a shared key, so only a caller rejecting its confirmed write asks to delete it.
+   * the object at a shared key, so only a caller rejecting its confirmed write asks to delete it;
+   * a staged object (`stagedKey`) is the upload's own and always goes.
    */
   async discard(
     uploader: ChunkedUploader,
@@ -335,10 +338,11 @@ class PartCutter {
     if (record === undefined || multipart === undefined || record.state === 'done') {
       return;
     }
+    const canDelete = confirmedObject || stagedKey.isStaged(multipart.key);
     try {
       const bucket = uploader.target;
       await bucket.abortMultipart({ key: multipart.key, uploadId: multipart.uploadId });
-      if (confirmedObject) {
+      if (canDelete) {
         await bucket.delete(multipart.key);
       }
     } catch (e) {
@@ -347,7 +351,7 @@ class PartCutter {
         error: e,
       });
     }
-    if (!confirmedObject && multipart.isAssembled === true) {
+    if (!canDelete && multipart.isAssembled === true) {
       log.warn('the object of an unconfirmed multipart completion was left in storage', {
         uploader: uploader.name,
         upload: record.id,
@@ -394,7 +398,11 @@ class PartCutter {
     // A property: the callback below sets it.
     const state: { isSettled: boolean } = { isSettled: false };
     const putting = Promise.resolve()
-      .then(() => uploader.target.putPart(part.upload, part.partNumber, part.bytes))
+      .then(() =>
+        uploader.target.putPart(part.upload, part.partNumber, part.bytes, {
+          signal: deadline.signal,
+        }),
+      )
       .finally(() => {
         state.isSettled = true;
       });

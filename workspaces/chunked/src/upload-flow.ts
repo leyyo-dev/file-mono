@@ -45,6 +45,7 @@ import type {
   ChunkedUploadRecord,
 } from './store.ts';
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
+import { stagedKey } from './staged-key.ts';
 import { uploadEvents } from './upload-events.ts';
 
 const log = logger.named('leyyo.file.chunked.UploadFlow');
@@ -331,7 +332,8 @@ class UploadFlow {
     if (partBytes === undefined) {
       return undefined;
     }
-    const key = chunkAssembler.keyOf(call, { id, metadata, owner: call.owner });
+    const finalKey = chunkAssembler.keyOf(call, { id, metadata, owner: call.owner });
+    const key = stagedKey.isShared(id, finalKey) ? stagedKey.create(id) : finalKey;
     const contentType = chunkAssembler.contentTypeOf(metadata);
     const upload = await bucket.startMultipart(key, { contentType });
     return { key, uploadId: upload.uploadId, partBytes };
@@ -396,7 +398,7 @@ class UploadFlow {
   private async _head(call: Call): Promise<unknown> {
     await this._writing.get(call.request.params['uploadId'] ?? '');
     let record = await this._find(call);
-    if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
+    if (await this._canComplete(call, record)) {
       try {
         await this._complete(call, record);
       } catch (e) {
@@ -488,7 +490,9 @@ class UploadFlow {
       return this._repeat(call, record, { offset, length: bytes.length, digest });
     }
     if (record.state !== 'uploading') {
-      return this._settled(call, record);
+      return bytes.length === 0 && (await this._canComplete(call, record))
+        ? this._complete(call, record)
+        : this._settled(call, record);
     }
     if (offset + bytes.length > record.lengthBytes) {
       throw new ChunkPastLengthError({ lengthBytes: record.lengthBytes });
@@ -762,13 +766,27 @@ class UploadFlow {
     if (!isRepeat) {
       throw new UploadOffsetMismatchError({ given: offset, offset: record.offsetBytes });
     }
-    if (record.state === 'uploading' && record.offsetBytes === record.lengthBytes) {
+    if (await this._canComplete(call, record)) {
       return this._complete(call, record);
     }
     if (record.state === 'done' && record.answer !== undefined) {
       return answerKeeper.replay(call.response, record.answer);
     }
     return this._settled(call, record);
+  }
+
+  /**
+   * Whether every byte arrived and no call completes the upload: `uploading`, or `completing` with
+   * a claim that ran out (the pod that held it died).
+   */
+  private async _canComplete(call: Call, record: ChunkedUploadRecord): Promise<boolean> {
+    if (record.offsetBytes !== record.lengthBytes) {
+      return false;
+    }
+    return (
+      record.state === 'uploading' ||
+      (record.state === 'completing' && (record.claimedUntilMs ?? 0) <= (await call.uploader.now()))
+    );
   }
 
   /** An upload that takes no more chunks: done answers its offset, completing is 423. */
@@ -864,6 +882,7 @@ class UploadFlow {
       let file: ChunkedFile;
       let answer: unknown;
       try {
+        written = await chunkAssembler.publish(call, record, written, storedType);
         lookup = await this._save(call, record, written, storedType);
         file = chunkAssembler.fileOf(call, record, written, {
           probe,
@@ -891,6 +910,7 @@ class UploadFlow {
         throw new ChunkedUploadBusyError();
       }
       isDone = true;
+      await chunkAssembler.dropStaged(call, written);
       await uploadEvents.emit(uploader, 'completed', uploadEvents.completedOf(record, file));
       call.response.setStatus(status);
       call.response.setHeader('Upload-Offset', headers['Upload-Offset']);
@@ -915,7 +935,16 @@ class UploadFlow {
           await chunkAssembler.cleanUp(call, written, !isHeld);
           written = undefined;
         }
-        await uploader.store.settleCompletion(record.id, claim, { kind: 'release' });
+        await uploader.store
+          .settleCompletion(record.id, claim, { kind: 'release' })
+          .catch((failure: unknown) => {
+            // The error of the completion goes to the client; the claim runs out on its own.
+            log.warn('a failed completion could not give its upload back', {
+              uploader: uploader.name,
+              upload: record.id,
+              error: failure,
+            });
+          });
       }
       throw e;
     } finally {

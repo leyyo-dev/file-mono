@@ -318,7 +318,7 @@ test.skipIf(IS_DIST)(
       });
       assert.equal(object.sizeBytes, 3);
       assert.equal(write.mock.calls.length, 2);
-      assert.deepEqual(complete.mock.calls[0], [
+      assert.deepEqual((complete.mock.calls[0] as unknown[]).slice(0, 2), [
         { key: 'local-writer', uploadId: 'native' },
         [{ partNumber: 1, etag: 'part-one', sizeBytes: 3 }],
       ]);

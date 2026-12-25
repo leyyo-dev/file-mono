@@ -1,17 +1,30 @@
-import { afterEach, describe, test } from 'vitest';
+import { afterEach, describe, onTestFinished, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { availableParallelism, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { DeveloperError, Field, ValidationError } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { MediaTypeIn } from '@leyyo/file-upload';
 import { Max } from '@leyyo/rule-validator';
-import { FILE_PROBER_KEY, FileTypeMismatchError, fileProber } from '@leyyo/file-probe';
+import {
+  FILE_PROBER_KEY,
+  FileProbeTimeoutError,
+  FileTypeMismatchError,
+  fileProber,
+} from '@leyyo/file-probe';
 import { IsVirusFree, scanners } from '@leyyo/scanner';
 import { EICAR, ScannerMemory } from '@leyyo/scanner/testing';
 import { testMatch } from '@leyyo/core/testing';
+
+/** A video of 2 seconds, 32 × 24 pixels (H.264), and a tone of 1.5 seconds (AAC). */
+const CLIP = fileURLToPath(new URL('./fixtures/clip.mp4', import.meta.url));
+const TONE = fileURLToPath(new URL('./fixtures/tone.m4a', import.meta.url));
 
 /** A PNG of 1 × 1 pixels. */
 const PNG = Buffer.from(
@@ -108,6 +121,51 @@ describe('fileProber', () => {
     refused('application/xhtml+xml', 'application/octet-stream');
   });
 
+  test('[file-t331] content is stored under the names browsers declare for it: old Office files, AVI, Matroska, FLAC', async () => {
+    const cfb = Buffer.concat([
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      Buffer.alloc(512),
+    ]);
+    const detected = await fileProber.mediaType(cfb);
+    for (const type of [
+      'application/vnd.ms-excel',
+      'application/msword',
+      'application/vnd.ms-powerpoint',
+    ]) {
+      assert.equal(fileProber.storedType(type, detected), type);
+      assert.equal((await fileProber.sniff(cfb, type)).isMatch, true);
+    }
+    assert.throws(() => fileProber.storedType('image/png', detected), FileTypeMismatchError);
+    assert.throws(
+      () => fileProber.storedType('application/vnd.ms-excel', 'application/x-msdownload'),
+      FileTypeMismatchError,
+    );
+    const avi = Buffer.concat([
+      Buffer.from('RIFF'),
+      Buffer.from([0, 1, 0, 0]),
+      Buffer.from('AVI LIST'),
+      Buffer.alloc(64),
+    ]);
+    assert.equal(
+      fileProber.storedType('video/x-msvideo', await fileProber.mediaType(avi)),
+      'video/vnd.avi',
+    );
+    const flac = Buffer.concat([Buffer.from('fLaC'), Buffer.alloc(64)]);
+    assert.equal(
+      fileProber.storedType('audio/x-flac', await fileProber.mediaType(flac)),
+      'audio/flac',
+    );
+    const matroska = Buffer.concat([
+      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x8b, 0x42, 0x82, 0x88]),
+      Buffer.from('matroska'),
+      Buffer.alloc(64),
+    ]);
+    assert.equal(
+      fileProber.storedType('video/x-matroska', await fileProber.mediaType(matroska)),
+      'video/matroska',
+    );
+  });
+
   test('[bucket-t250] reads the size of an image from its header; nothing from other content', () => {
     assert.deepEqual(fileProber.imageSize(PNG), { width: 1, height: 1 });
     assert.deepEqual(fileProber.imageSize(GIF), { width: 2, height: 3 });
@@ -148,6 +206,83 @@ describe('fileProber', () => {
     const text = `${e.message} ${JSON.stringify(e.params)} ${JSON.stringify(e)} ${e.stack ?? ''}`;
     assert.equal(text.includes('s3cr3t-signature'), false);
     assert.equal(text.includes('files.example'), false);
+  });
+});
+
+/** A stand-in for ffprobe: a shell script of these lines, in a folder of its own. */
+async function commandOf(...lines: readonly string[]): Promise<{ path: string; folder: string }> {
+  const folder = await mkdtemp(join(tmpdir(), 'leyyo-probe-'));
+  onTestFinished(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, 'ffprobe');
+  await writeFile(path, ['#!/bin/sh', ...lines, ''].join('\n'), { mode: 0o755 });
+  return { path, folder };
+}
+
+describe('how ffprobe is run', () => {
+  test('[file-t311] a file ffprobe did not read in time is an error, so it never passes a rule for want of a duration', async () => {
+    class ShortClip {
+      @Field('string')
+      mediaType!: string;
+      @Field('number')
+      sizeBytes!: number;
+      @Field('number | undefined')
+      @Max(10)
+      durationSeconds?: number;
+    }
+    const { path } = await commandOf('exec sleep 5');
+    const head = await readFile(CLIP);
+    const e = await testTool.rejectionOf(
+      fileProber.check(
+        ShortClip,
+        { head, sizeBytes: head.length, location: 'https://files.example/a?sig=s3cr3t' },
+        { ffprobePath: path, timeoutMs: 100 },
+      ),
+    );
+    assert.ok(e instanceof FileProbeTimeoutError, String(e));
+    testMatch.same(e.params['timeoutMs'], 100);
+    assert.equal(`${JSON.stringify(e)} ${e.stack ?? ''}`.includes('s3cr3t'), false);
+  });
+
+  test('[file-t312] ffprobe gets the formats and the protocols it may open, the source after -i, and few run at once', async () => {
+    const { path, folder } = await commandOf(
+      'printf "%s\\n" "$*" >> "$(dirname "$0")/args"',
+      'touch "$(dirname "$0")/run.$$"',
+      'ls "$(dirname "$0")" | grep -c "^run" >> "$(dirname "$0")/most"',
+      'sleep 0.05',
+      'rm "$(dirname "$0")/run.$$"',
+      'echo "{}"',
+    );
+    await Promise.all(
+      Array.from({ length: 40 }, () => fileProber.video('-a.mp4', { ffprobePath: path })),
+    );
+    await fileProber.video('https://files.example/a.mp4', { ffprobePath: path });
+    const args = (await readFile(join(folder, 'args'), 'utf8')).trim().split('\n');
+    assert.equal(args.length, 41);
+    assert.match(args[0] ?? '', /-protocol_whitelist file -format_whitelist mov,.* -i -a\.mp4$/);
+    assert.match(args[40] ?? '', /-protocol_whitelist http,https,tcp,tls,httpproxy /);
+    assert.doesNotMatch(args[40] ?? '', /[ ,](dash|hls|concat)/);
+    const most = (await readFile(join(folder, 'most'), 'utf8')).trim().split('\n').map(Number);
+    assert.ok(Math.max(...most) <= Math.max(4, availableParallelism()), String(Math.max(...most)));
+  });
+
+  test('[file-t330] a caller that goes ends ffprobe and the wait for its turn; the places are free again', async () => {
+    const { path } = await commandOf('exec sleep 5');
+    const quick = await commandOf('echo "{}"');
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const calls = Array.from({ length: Math.max(4, availableParallelism()) + 5 }, () =>
+      testTool.rejectionOf(
+        fileProber.video('a.mp4', { ffprobePath: path, signal: controller.signal }),
+      ),
+    );
+    await testTool.settle(100);
+    const reason = new FileProbeTimeoutError({ timeoutMs: 1 });
+    controller.abort(reason);
+    for (const e of await Promise.all(calls)) {
+      assert.equal(e, reason);
+    }
+    assert.deepEqual(await fileProber.video('a.mp4', { ffprobePath: quick.path }), {});
+    assert.ok(Date.now() - startedAt < 3_000);
   });
 });
 
@@ -331,10 +466,6 @@ const hasFfprobe = ((): boolean => {
   }
 })();
 
-/** A video of 2 seconds, 32 × 24 pixels (H.264), and a tone of 1.5 seconds (AAC). */
-const CLIP = fileURLToPath(new URL('./fixtures/clip.mp4', import.meta.url));
-const TONE = fileURLToPath(new URL('./fixtures/tone.m4a', import.meta.url));
-
 describe.skipIf(!hasFfprobe)('real media (needs ffprobe)', () => {
   test('[bucket-t261] reads the duration and the size of a video', async () => {
     const video = await fileProber.video(CLIP);
@@ -345,6 +476,54 @@ describe.skipIf(!hasFfprobe)('real media (needs ffprobe)', () => {
 
   test('[bucket-t262] reads the duration of an audio file, which has no size', async () => {
     assert.deepEqual(await fileProber.video(TONE), { durationSeconds: 1.5 });
+  });
+
+  test('[file-t313] a file that names other addresses makes ffprobe open none of them', async () => {
+    const asked: string[] = [];
+    const inner = createServer((request, response) => {
+      asked.push(request.url ?? '');
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => inner.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void inner.close());
+    const { port } = inner.address() as AddressInfo;
+    const base = `http://127.0.0.1:${String(port)}/`;
+    const folder = await mkdtemp(join(tmpdir(), 'leyyo-probe-'));
+    onTestFinished(() => rm(folder, { recursive: true, force: true }));
+    const files: Readonly<Record<string, string>> = {
+      'hls.m3u8': `#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n${base}hls.ts\n#EXT-X-ENDLIST\n`,
+      'dash.mpd':
+        '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
+        'mediaPresentationDuration="PT5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">' +
+        `<Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1">` +
+        `<BaseURL>${base}dash.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>`,
+      'list.ffconcat': `ffconcat version 1.0\nfile '${base}concat.mp4'\n`,
+    };
+    for (const [name, text] of Object.entries(files)) {
+      await writeFile(join(folder, name), text);
+      assert.deepEqual(await fileProber.video(join(folder, name)), {}, name);
+    }
+    // The same files behind an address, as a bucket's short-lived link gives them.
+    const store = createServer((request, response) => {
+      response.end(files[(request.url ?? '').slice(1)] ?? '');
+    });
+    await new Promise<void>((resolve) => store.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void store.close());
+    const link = `http://127.0.0.1:${String((store.address() as AddressInfo).port)}/`;
+    for (const name of Object.keys(files)) {
+      assert.deepEqual(await fileProber.video(`${link}${name}`), {}, name);
+    }
+    assert.deepEqual(asked, []);
+  });
+
+  test('[file-t314] a clip is read from an address too', async () => {
+    const bytes = await readFile(CLIP);
+    const store = createServer((_request, response) => response.end(bytes));
+    await new Promise<void>((resolve) => store.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void store.close());
+    const { port } = store.address() as AddressInfo;
+    const video = await fileProber.video(`http://127.0.0.1:${String(port)}/clip`);
+    assert.equal(video.durationSeconds, 2);
   });
 
   test('[bucket-t263] a file that is not media gives nothing', async () => {

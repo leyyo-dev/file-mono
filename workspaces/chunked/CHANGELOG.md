@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.34 (2026-12-25)
+
+file: direct uploads, scans and markers hold on parallel calls and failures
+
 ## 0.2.33 (2026-12-24)
 
 chunked uploads: a part goes straight to its store, without the whole chunk in between (file-236)

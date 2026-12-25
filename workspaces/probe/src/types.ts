@@ -18,8 +18,13 @@ export interface VideoInfo {
 export interface VideoProbeOptions {
   /** The ffprobe command; `ffprobe` (from `PATH`) by default. */
   ffprobePath?: string;
-  /** How long ffprobe may run; 30 seconds by default. */
+  /** How long ffprobe may run; 30 seconds by default. Over it is `FileProbeTimeoutError`. */
   timeoutMs?: number;
+  /**
+   * Ends ffprobe, or the wait for its turn, when the caller goes; the signal of the running call
+   * (`callSignal`) by default. The promise rejects with its reason.
+   */
+  signal?: AbortSignal;
 }
 
 /** Content as a scanner reads it: the bytes, or a stream of them. */
@@ -113,7 +118,10 @@ export interface FileProber {
   imageSize(head: Uint8Array): ImageSize;
   /**
    * The duration and the size of a video or an audio file, read by ffprobe from a path or an
-   * address (a short-lived link of the bucket); empty when ffprobe cannot read it.
+   * address (a short-lived link of the bucket); empty when ffprobe cannot read it. ffprobe takes
+   * the file only for a container of media, never for a playlist or a manifest, whose addresses it
+   * would open.
+   * @throws {FileProbeTimeoutError} 504 when ffprobe did not end within `timeoutMs`.
    * @throws {DeveloperError} `leyyo.file.probe.ffprobe-missing` when the ffprobe command is not found.
    */
   video(source: string, options?: VideoProbeOptions): Promise<VideoInfo>;
@@ -147,6 +155,7 @@ export interface FileProber {
    * into that field). Nothing a rule does not ask for is read, and nothing is taken from what the
    * client declared.
    * @throws {ValidationError} when a rule fails.
+   * @throws {FileProbeTimeoutError} 504 when the duration was not read in time.
    * @throws {DeveloperError} `leyyo.file.probe.probe-content-missing` (a scan without `content` or `object`),
    * `leyyo.file.probe.probe-location-missing` (a duration without `location`),
    * `leyyo.file.probe.scanner-objects-unsupported` (an `object` with a scanner that has no `scanObject`),

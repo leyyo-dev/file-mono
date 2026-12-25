@@ -908,4 +908,11 @@ large file never passes through a pod.
   default key `files/{id}` holds no owner). Chosen over an HMAC on the id (a secret to set up and
   rotate) and over the owner in the default key (a custom `keyOf` would stay open). The marker is
   written before the copy to the key, so a crash between them still lets the repeat succeed; it
-  lives as long as the lifecycle rule of the incoming prefix.
+  lives as long as the lifecycle rule of the incoming prefix. The marker holds the key and the name
+  (2026-12-24): the name in the id is the caller's own to change, so a repeat under another name is 404.
+  It is create-only and deleted only by the call that wrote it, when the file that took the key has
+  other bytes than the checked copy: two completions at once are one upload, not a taken key.
+  After the copy the marker gets the entity tag of the file, before the sent object is deleted, and a
+  repeat needs the file under the key to have it (file-t337): a `keyOf` may give uploads of several
+  callers one key. Without the tag the bytes decide, while the sent object is there. The tag was
+  chosen over a SHA-256 in the marker: a hash would stream every upload through the pod.

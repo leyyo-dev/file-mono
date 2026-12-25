@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-probe",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Reads what a file is from its content for the Leyyo platform: the media type from its magic bytes, the size of an image, the duration of a video (ffprobe)",
   "keywords": [
     "leyyo",

@@ -129,6 +129,23 @@ version? }`) with `scanObject`: for a scanning service of a cloud (`@leyyo/scann
 - ffprobe is not installed by the package: the image of the application brings it. A missing
   command is the developer error `leyyo.file.probe.ffprobe-missing`; the source (which may be a
   signed address) is never put into an error or a log (file-t171).
+- **Behaviour change (2026-12-24):** ffprobe takes a file only for a container that holds its media
+  (`-format_whitelist`: MP4/MOV, Matroska/WebM, AVI, MPEG, FLV, ASF, MXF, Ogg and the audio files), and
+  opens only a path or `http(s)` (`-protocol_whitelist`). A playlist or a manifest (HLS, DASH,
+  concat) is not read (`{}`): ffprobe opened the addresses it names, so an uploaded one made the
+  server send requests inside its own network (file-t313). The source goes after `-i`, so a name that
+  starts with `-` is no option, and at most `max(4, processors)` ffprobe processes run at once
+  (file-t312).
+- **Behaviour change (2026-12-24):** a file ffprobe did not read within `timeoutMs` is
+  `FileProbeTimeoutError` (504), no longer `{}`: without a duration it passed the rules of an
+  optional `durationSeconds` (file-t311). A file ffprobe cannot read at all is still `{}`, so keep
+  `durationSeconds` required where the duration must hold.
+- **Behaviour change (2026-12-24):** the old Office files (`.xls`, `.doc`, `.ppt`, `.msg`, ...) are
+  stored under their declared type: their magic bytes name only the container (`application/x-cfb`),
+  so they were refused before. A field rule on `mediaType` still sees `application/x-cfb`. AVI,
+  Matroska, FLAC, AIFF, AAC, MIDI, BMP and bzip2 are known under the names browsers declare too (file-t331).
+- `signal` of the options (the signal of the running call by default) ends ffprobe, or the wait for its
+  turn, when the caller goes (file-t330).
 - The tests on real media (`test/fixtures`: a 2-second H.264 clip and an AAC tone) run when
   `ffprobe` is on the `PATH` and are skipped otherwise.
 - The calls are asynchronous, so they run before the input pipeline, never inside a validator.

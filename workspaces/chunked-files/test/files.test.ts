@@ -1,7 +1,20 @@
 import { afterAll, afterEach, describe, onTestFinished, test, vi, type MockInstance } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, open, readdir, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:net';
@@ -151,6 +164,12 @@ chunkedUploadSuite('files store', { server, uploader: uploaderOn(false) });
 // The finished files in a memory bucket, whose multipart uploads take native parts.
 chunkedUploadSuite('files store, memory bucket', { server, uploader: uploaderOn(true) });
 
+/** A file nobody wrote for an hour: its process is gone, whoever it was. */
+const age = async (path: string): Promise<void> => {
+  const then = new Date(Date.now() - 3_600_000);
+  await utimes(path, then, then);
+};
+
 describe('the chunk store on the file system', () => {
   afterEach(() => {
     config.$testReset();
@@ -177,6 +196,7 @@ describe('the chunk store on the file system', () => {
     }
     // A write that a crash cut before its rename leaves a temporary file; the restart drops it.
     await writeFile(join(root, record.id, 'upload.json.x.tmp'), '{');
+    await age(join(root, record.id, 'upload.json.x.tmp'));
     const again = await opened(root);
     const found = await again.find(record.id);
     assert.equal(found?.offsetBytes, 8);
@@ -209,11 +229,14 @@ describe('the chunk store on the file system', () => {
     void store.appendStream(record.id, { startBytes: 0, bytes: body(), expiresAtMs });
     await reached.promise;
     await testTool.settle(50);
-    assert.equal((await stat(join(root, record.id, '0.open'))).size, 30);
+    const open = (await readdir(join(root, record.id))).find((i) => i.endsWith('.open')) ?? '';
+    assert.equal((await stat(join(root, record.id, open))).size, 30);
     // The record has not moved yet: the open chunk is not counted while it arrives.
     assert.equal((await store.find(record.id))?.offsetBytes, 0);
-    // The restart: a new store on the folder keeps the 30 bytes.
-    const restarted = await opened(root);
+    // The restart: a new store on the folder as the kill left it keeps the 30 bytes.
+    const left = await folder();
+    await cp(root, left, { recursive: true });
+    const restarted = await opened(left);
     const found = await restarted.find(record.id);
     assert.equal(found?.offsetBytes, 30);
     assert.equal(found.expiresAtMs, expiresAtMs);
@@ -230,11 +253,13 @@ describe('the chunk store on the file system', () => {
     const elsewhere = recordOf(100);
     await store.create(elsewhere);
     await writeFile(join(root, elsewhere.id, '50.open'), new Uint8Array(20).fill(3));
+    await age(join(root, elsewhere.id, '50.open'));
     // A finished upload with an open chunk at its offset: no longer uploading.
     const finished = recordOf(100);
     await store.create(finished);
     await store.finish(finished.id, Date.now() + 60_000);
     await writeFile(join(root, finished.id, '0.open'), new Uint8Array(20).fill(4));
+    await age(join(root, finished.id, '0.open'));
     const restarted = await opened(root);
     assert.equal((await restarted.find(elsewhere.id))?.offsetBytes, 0);
     assert.equal((await restarted.find(finished.id))?.offsetBytes, 0);
@@ -617,6 +642,182 @@ describe('the chunk store on the file system', () => {
     assert.equal(sha256(await readAll(store, record.id)), sha256(sent));
   });
 
+  test('[file-t308] a record or a chunk that cannot be read is an error, never "no such upload" or fewer bytes', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const record = recordOf(20);
+    await store.create(record);
+    for (const startBytes of [0, 10]) {
+      const bytes = randomBytes(10);
+      const expiresAtMs = Date.now() + 60_000;
+      await store.append(record.id, { startBytes, bytes, digest: sha256(bytes), expiresAtMs });
+    }
+    const dir = join(root, record.id);
+    const failsWith = async (code: string, work: () => Promise<unknown>): Promise<void> => {
+      const e = await testTool.rejectionOf(work());
+      assert.equal((e as NodeJS.ErrnoException).code, code, String(e));
+    };
+    // A link to itself: `stat` fails with ELOOP, as it would with EIO or EMFILE.
+    await rename(join(dir, '0.chunk'), join(root, 'kept.chunk'));
+    await symlink('0.chunk', join(dir, '0.chunk'));
+    await failsWith('ELOOP', () => readAll(store, record.id));
+    await failsWith('ELOOP', () => store.read(record.id, 0, new Uint8Array(20)));
+    await rename(join(root, 'kept.chunk'), join(dir, '0.chunk'));
+    assert.equal((await readAll(store, record.id)).length, 20);
+    // A folder in place of the record: reading it fails with EISDIR.
+    await rename(join(dir, 'upload.json'), join(root, 'kept.json'));
+    await mkdir(join(dir, 'upload.json'));
+    await failsWith('EISDIR', () => store.find(record.id));
+    await failsWith('EISDIR', () => store.countActive('u-1', Date.now()));
+    // The sweep and the next start leave it as it is and go on with the others.
+    const old = { ...recordOf(5), expiresAtMs: Date.now() - 1000 };
+    await store.create(old);
+    assert.deepEqual(await store.expired(Date.now(), 10), [old.id]);
+    await opened(root);
+    await rm(join(dir, 'upload.json'), { recursive: true });
+    await rename(join(root, 'kept.json'), join(dir, 'upload.json'));
+    assert.equal((await store.find(record.id))?.offsetBytes, 20);
+    assert.equal((await readAll(store, record.id)).length, 20);
+    assert.equal(await store.find('no-such-upload'), undefined);
+  });
+
+  test('[file-t310] a chunk that cannot be read at the completion fails that call only: the upload stays and completes later', async () => {
+    await uploaderOn(false)('unread', {});
+    const root = roots.at(-1) ?? '';
+    const sizes: number[] = [];
+    @Controller({ path: '/unread' })
+    class UnreadController {
+      @ChunkedUpload({ path: '/f', uploader: 'unread', chunkSizeBytes: 1024, maxSizeBytes: 4096 })
+      @Output('unknown')
+      upload(file: ChunkedFile): Promise<unknown> {
+        sizes.push(file.sizeBytes);
+        return Promise.resolve({});
+      }
+    }
+    const http = server();
+    httpServer.mount({ controllers: [UnreadController] });
+    await chunkedUploaders.start();
+    const { port } = await http.listen();
+    onTestFinished(async () => {
+      await httpServer.close();
+      httpServer.$testReset();
+      provider.$testClear('http-server');
+      await chunkedUploaders.stop();
+    });
+    const base = `http://127.0.0.1:${String(port)}`;
+    const tus = { 'Tus-Resumable': '1.0.0' };
+    const created = await fetch(`${base}/unread/f`, {
+      method: 'POST',
+      headers: { ...tus, 'Upload-Length': '2000' },
+    });
+    const url = new URL(created.headers.get('location') ?? '', base).href;
+    const patch = async (offset: number): Promise<number> => {
+      const answer = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          ...tus,
+          'Content-Type': 'application/offset+octet-stream',
+          'Upload-Offset': String(offset),
+        },
+        body: new Uint8Array(1000).fill(7),
+      });
+      return answer.status;
+    };
+    const head = (): Promise<Response> => fetch(url, { method: 'HEAD', headers: tus });
+    assert.equal(await patch(0), 204);
+    const dir = join(root, url.split('/').at(-1) ?? '');
+    // The record cannot be read: a failure of the server, not an unknown upload.
+    await rename(join(dir, 'upload.json'), join(root, 'kept.json'));
+    await mkdir(join(dir, 'upload.json'));
+    assert.equal((await head()).status, 500);
+    await rm(join(dir, 'upload.json'), { recursive: true });
+    await rename(join(root, 'kept.json'), join(dir, 'upload.json'));
+    assert.equal((await head()).status, 200);
+    await rename(join(dir, '0.chunk'), join(root, 'kept.chunk'));
+    await symlink('0.chunk', join(dir, '0.chunk'));
+    assert.equal(await patch(1000), 500);
+    await rename(join(root, 'kept.chunk'), join(dir, '0.chunk'));
+    // Every byte arrived: the next call completes it.
+    assert.equal((await head()).status, 200);
+    assert.deepEqual(sizes, [2000]);
+  });
+
+  test('[file-t326] a store that opens leaves the files another process still writes alone; the upload goes on and is whole', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const record = recordOf(100);
+    await store.create(record);
+    const sent = randomBytes(100);
+    const reached = Promise.withResolvers<undefined>();
+    const goOn = Promise.withResolvers<undefined>();
+    async function* body(): AsyncIterable<Uint8Array> {
+      yield sent.subarray(0, 30);
+      reached.resolve(undefined);
+      await goOn.promise;
+      yield sent.subarray(30, 70);
+    }
+    const expiresAtMs = Date.now() + 120_000;
+    const writing = store.appendStream(record.id, { startBytes: 0, bytes: body(), expiresAtMs });
+    await reached.promise;
+    await testTool.settle(50);
+    // A pod on another host writes a record at this moment.
+    const theirs = `upload.json.4711-0123456789ab.${'0'.repeat(8)}.tmp`;
+    await writeFile(join(root, record.id, theirs), '{');
+    const other = await opened(root);
+    assert.equal((await other.find(record.id))?.offsetBytes, 0);
+    goOn.resolve(undefined);
+    assert.equal((await writing)?.sizeBytes, 70);
+    const rest = { startBytes: 70, bytes: sent.subarray(70), digest: 'd', expiresAtMs };
+    assert.equal(await other.append(record.id, rest), true);
+    assert.equal(sha256(await readAll(other, record.id)), sha256(sent));
+    assert.ok((await readdir(join(root, record.id))).includes(theirs));
+    // Its process is gone for good: the next start drops it.
+    await age(join(root, record.id, theirs));
+    await opened(root);
+    assert.ok(!(await readdir(join(root, record.id))).includes(theirs));
+  });
+
+  test('[file-t327] a chunk file that reaches into the next one gives each byte once; a missing one ends the read', async () => {
+    const root = await folder();
+    const store = await opened(root);
+    const record = recordOf(100);
+    await store.create(record);
+    const sent = randomBytes(100);
+    const expiresAtMs = Date.now() + 60_000;
+    for (const [startBytes, end] of [
+      [0, 30],
+      [30, 60],
+      [60, 100],
+    ] as const) {
+      const bytes = sent.subarray(startBytes, end);
+      await store.append(record.id, { startBytes, bytes, digest: 'd', expiresAtMs });
+    }
+    await writeFile(join(root, record.id, '0.chunk'), sent.subarray(0, 70));
+    assert.equal(sha256(await readAll(store, record.id)), sha256(sent));
+    await writeFile(join(root, record.id, '0.chunk'), sent.subarray(0, 30));
+    await rm(join(root, record.id, '30.chunk'));
+    assert.equal((await readAll(store, record.id)).length, 30);
+  });
+
+  test('[file-t328] a damaged record stops neither the count, the sweep nor the start: its folder is set aside', async () => {
+    for (const text of ['', '{}', 'null', '{"record":{"id":"x"}}']) {
+      const root = await folder();
+      const store = await opened(root);
+      const whole = { ...recordOf(5), expiresAtMs: Date.now() + 60_000 };
+      const old = { ...recordOf(5), expiresAtMs: Date.now() - 1000 };
+      const damaged = recordOf(5);
+      for (const record of [whole, old, damaged]) {
+        await store.create(record);
+      }
+      await writeFile(join(root, damaged.id, 'upload.json'), text);
+      assert.equal(await store.countActive('u-1', Date.now()), 1, text);
+      assert.deepEqual(await store.expired(Date.now(), 10), [old.id]);
+      assert.equal(await store.find(damaged.id), undefined);
+      assert.deepEqual(await readdir(join(root, `${damaged.id}.damaged`)), ['upload.json']);
+      assert.equal(await (await opened(root)).countActive('u-1', Date.now()), 1);
+    }
+  });
+
   test('[file-t244] the setup: configure once, attach only configured, the folder from FILE_CHUNKED_FILES_FOLDER per name, none refused at open', async () => {
     const twice = ChunkedFiles.create('twice').configure({});
     assert.equal(
@@ -646,5 +847,23 @@ describe('the chunk store on the file system', () => {
       keyOf(await testTool.rejectionOf(none.find('x'))),
       'leyyo.file.chunked.files.not-open',
     );
+  });
+});
+
+describe('a failed open', () => {
+  test('[file-t342] a store whose folder could not be made opens once the volume is there', async () => {
+    const mount = join(await folder(), 'mount');
+    // The volume is not mounted: a file is where its folder should be.
+    await writeFile(mount, '');
+    const store = filesStoreOf({ folder: join(mount, 'uploads') });
+    assert.equal(
+      ((await testTool.rejectionOf(store.open())) as NodeJS.ErrnoException).code,
+      'ENOTDIR',
+    );
+    await rm(mount);
+    await store.open();
+    const record = recordOf(3);
+    await store.create(record);
+    assert.equal((await store.find(record.id))?.id, record.id);
   });
 });

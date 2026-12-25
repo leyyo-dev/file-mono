@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { promisify } from 'node:util';
 import {
+  callSignal,
   DeveloperError,
   fieldsOf,
   parseInput,
@@ -10,6 +12,7 @@ import {
 import type { FileProbe } from '@leyyo/file-upload';
 import { fileTypeFromBuffer, supportedMimeTypes } from 'file-type';
 import { imageSize } from 'image-size';
+import { FileProbeTimeoutError } from './errors/file-probe-timeout.error.ts';
 import { FileTypeMismatchError } from './errors/file-type-mismatch.error.ts';
 import type {
   ContentScanner,
@@ -59,6 +62,18 @@ const ALIASES: ReadonlyMap<string, string> = new Map([
   ['audio/wave', 'audio/wav'],
   ['audio/vnd.wave', 'audio/wav'],
   ['audio/x-m4a', 'audio/mp4'],
+  ['audio/x-flac', 'audio/flac'],
+  ['audio/x-aiff', 'audio/aiff'],
+  ['audio/x-aac', 'audio/aac'],
+  ['audio/mid', 'audio/midi'],
+  ['audio/x-midi', 'audio/midi'],
+  ['video/x-msvideo', 'video/vnd.avi'],
+  ['video/avi', 'video/vnd.avi'],
+  ['video/msvideo', 'video/vnd.avi'],
+  ['video/x-matroska', 'video/matroska'],
+  ['image/x-ms-bmp', 'image/bmp'],
+  ['image/x-bmp', 'image/bmp'],
+  ['application/x-bzip', 'application/x-bzip2'],
   ['text/xml', 'application/xml'],
   ['application/x-zip-compressed', 'application/zip'],
   ['application/x-zip', 'application/zip'],
@@ -68,6 +83,21 @@ const ALIASES: ReadonlyMap<string, string> = new Map([
   ['application/x-javascript', 'text/javascript'],
   ['application/ecmascript', 'text/javascript'],
   ['text/ecmascript', 'text/javascript'],
+]);
+
+/** The container of the old Office files; `file-type` names it, not what is in it. */
+const CFB_TYPE = 'application/x-cfb';
+
+/** The types whose files are such a container. */
+const CFB_CONTENT: ReadonlySet<string> = new Set([
+  'application/msword',
+  'application/vnd.ms-excel',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.ms-outlook',
+  'application/vnd.ms-project',
+  'application/vnd.ms-works',
+  'application/vnd.visio',
+  'application/x-msi',
 ]);
 
 /**
@@ -89,6 +119,23 @@ const XML_TYPES: ReadonlySet<string> = new Set(['application/xml', 'text/xml']);
 /** How long ffprobe may run by default. */
 const FFPROBE_TIMEOUT_MS = 30_000;
 
+/** The most ffprobe processes at once; the calls above wait for their turn. */
+const MAX_PROCESSES = Math.max(4, availableParallelism());
+
+/**
+ * The formats ffprobe may take a file for: containers and streams that hold their media. Never a
+ * playlist or a manifest (`hls`, `dash`, `concat`, `sdp`, ...): ffprobe opens the addresses it
+ * names, so an uploaded one would make the server send requests inside its network.
+ */
+const FORMATS = [
+  'mov,matroska,webm,avi,mpegts,mpeg,mpegvideo,flv,asf,mxf,ogg',
+  'mp3,aac,ac3,eac3,wav,w64,aiff,iff,caf,amr,ape,flac,wv,mpc,mpc8,dsf,voc,qcp',
+].join(',');
+
+/** The protocols of an address (with what they run on) and of a path. */
+const ADDRESS_PROTOCOLS = 'http,https,tcp,tls,httpproxy';
+const PATH_PROTOCOLS = 'file';
+
 /** The validator that asks for a virus scan. */
 const IS_VIRUS_FREE = 'leyyo.scanner.IsVirusFree';
 
@@ -103,6 +150,8 @@ interface ProbeOutput {
 
 class FileProberImpl implements FileProber {
   readonly headBytes = HEAD_BYTES;
+  private _processes = 0;
+  private readonly _waiting: (() => void)[] = [];
 
   async mediaType(head: Uint8Array): Promise<string> {
     const detected = (await fileTypeFromBuffer(head))?.mime;
@@ -141,10 +190,20 @@ class FileProberImpl implements FileProber {
 
   async video(source: string, options: VideoProbeOptions = {}): Promise<VideoInfo> {
     const command = options.ffprobePath ?? 'ffprobe';
-    const args = ['-v', 'error', '-show_entries', 'format=duration:stream=width,height'];
+    const timeoutMs = options.timeoutMs ?? FFPROBE_TIMEOUT_MS;
+    const args = [
+      ...['-v', 'error', '-show_entries', 'format=duration:stream=width,height', '-of', 'json'],
+      '-protocol_whitelist',
+      /^https?:/i.test(source) ? ADDRESS_PROTOCOLS : PATH_PROTOCOLS,
+      ...['-format_whitelist', FORMATS, '-i', source],
+    ];
+    const signal = options.signal ?? callSignal.signal;
+    await this._enter(signal);
     try {
-      const { stdout } = await run(command, [...args, '-of', 'json', source], {
-        timeout: options.timeoutMs ?? FFPROBE_TIMEOUT_MS,
+      const { stdout } = await run(command, args, {
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        ...(signal === undefined ? {} : { signal }),
       });
       const output = JSON.parse(stdout) as ProbeOutput;
       const duration = Number(output.format?.duration);
@@ -155,13 +214,19 @@ class FileProberImpl implements FileProber {
         ...(stream?.height === undefined ? {} : { height: stream.height }),
       };
     } catch (e) {
+      signal?.throwIfAborted();
       // The error holds the source, which may be a signed address: it is never passed on
       if ((e as { code?: unknown }).code === 'ENOENT') {
         throw new DeveloperError('leyyo.file.probe.ffprobe-missing', 'ffprobe was not found', {
           command,
         });
       }
+      if ((e as { signal?: unknown }).signal === 'SIGKILL' && !isTooLong(e)) {
+        throw new FileProbeTimeoutError({ timeoutMs });
+      }
       return {};
+    } finally {
+      this._leave();
     }
   }
 
@@ -198,6 +263,44 @@ class FileProberImpl implements FileProber {
       }
     }
     return parseInput<T>(input, type);
+  }
+
+  /** Waits for one of the `MAX_PROCESSES` places of ffprobe. */
+  private async _enter(signal: AbortSignal | undefined): Promise<void> {
+    signal?.throwIfAborted();
+    if (this._processes < MAX_PROCESSES) {
+      this._processes++;
+      return;
+    }
+    // The place of the call that leaves goes over to this one.
+    const turn = Promise.withResolvers<undefined>();
+    const start = (): void => {
+      turn.resolve(undefined);
+    };
+    const leave = (): void => {
+      const at = this._waiting.indexOf(start);
+      // Gone from the queue already: the place is this call's, and `video` gives it on.
+      if (at >= 0) {
+        this._waiting.splice(at, 1);
+        turn.reject(signal?.reason);
+      }
+    };
+    this._waiting.push(start);
+    signal?.addEventListener('abort', leave, { once: true });
+    try {
+      await turn.promise;
+    } finally {
+      signal?.removeEventListener('abort', leave);
+    }
+  }
+
+  private _leave(): void {
+    const next = this._waiting.shift();
+    if (next === undefined) {
+      this._processes--;
+    } else {
+      next();
+    }
   }
 
   /**
@@ -244,6 +347,9 @@ class FileProberImpl implements FileProber {
   private _storedOf(claimed: string, found: string): string | undefined {
     if (claimed === UNKNOWN_TYPE || claimed === found) {
       return found;
+    }
+    if (found === CFB_TYPE && CFB_CONTENT.has(claimed)) {
+      return claimed;
     }
     if (found !== UNKNOWN_TYPE || supportedMimeTypes.has(claimed) || ACTIVE_TYPES.has(claimed)) {
       return undefined;
@@ -299,6 +405,11 @@ class FileProberImpl implements FileProber {
       'The class asks for a virus scan: install @leyyo/scanner and attach a scanner, or give one',
     );
   }
+}
+
+/** Whether ffprobe was stopped for printing too much, not for taking too long. */
+function isTooLong(e: unknown): boolean {
+  return (e as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
 }
 
 /** Whether a list of validators asks for a virus scan. */

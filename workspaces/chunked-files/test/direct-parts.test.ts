@@ -446,7 +446,8 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     assert.equal(await bench.waiting(id), 8 * MIB);
     release.resolve(undefined);
     assert.equal((await bench.patch(id, 8 * MIB, file.subarray(8 * MIB))).status, 200);
-    assert.deepEqual(order, ['late', 'part 1', 'part 2', 'part 3']);
+    // The signal of the write cut the late one: it never reached the bucket.
+    assert.deepEqual(order, ['part 1', 'part 2', 'part 3']);
     await bench.assertObject(id, file);
   });
 

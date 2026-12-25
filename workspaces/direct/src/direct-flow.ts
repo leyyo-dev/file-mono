@@ -25,6 +25,8 @@ const ID = /^[A-Za-z0-9_-]{32}$/;
 const NO_OWNER = 'anonymous';
 /** The suffix of the marker of a moved upload, beside its sent object. */
 const DONE_SUFFIX = '.done';
+/** The most a marker holds: a key and a name. */
+const MARK_MAX_BYTES = 65_536;
 /** The suffix of the copy a completion checks and moves; no link can write it. */
 const HOLD_SUFFIX = '.hold';
 
@@ -61,6 +63,13 @@ interface CheckedFile {
   readonly storedType: string;
   /** The instance of the content rules; `undefined` without them and on a repeat. */
   readonly checked: unknown;
+}
+
+/** The marker of a move. The tag is the one of the file under the key, there once it was copied. */
+interface MoveMark {
+  readonly key?: string;
+  readonly name?: string;
+  readonly etag?: string | undefined;
 }
 
 /** A file moved under its key, as the hook saves it. */
@@ -168,7 +177,7 @@ class DirectFlow {
     const key = route.keyOf({ uploadId: ref.id, name: ref.name, owner: call.owner });
     const sent = await this._stat(bucket, incoming);
     const moved = sent === undefined ? undefined : await this._move(call, incoming, key, ref);
-    const file = moved ?? (await this._moved(call, incoming, key));
+    const file = moved ?? (await this._moved(call, incoming, key, ref));
     const lookup = await this._save(call, {
       key,
       ref,
@@ -203,7 +212,10 @@ class DirectFlow {
    * checked copy is moved under the key, so bytes the link writes meanwhile never reach it (a copy
    * of an object is one version of it on every driver). A refusal deletes the sent object; the
    * marker of the move is written before the copy to the key, so a crash between them still lets
-   * the repeat find the file. `undefined` when another completion moved it first (a repeat).
+   * the repeat find the file, and gets the tag of the file after it, before the sent object is
+   * deleted. `undefined` when another completion moved it first (a repeat).
+   * @throws {DirectUploadKeyTakenError} when the file of another upload is under the key; the sent
+   * object stays.
    */
   private async _move(
     call: Call,
@@ -233,27 +245,29 @@ class DirectFlow {
         throw e;
       }
       const marker = `${incoming}${DONE_SUFFIX}`;
-      const wasMarked = (await this._stat(bucket, marker)) !== undefined;
-      if (!wasMarked) {
-        await bucket.put(marker, new Uint8Array(0), {
-          contentType: 'application/octet-stream',
-        });
-      }
+      const isOwnMark = await this._mark(bucket, marker, key, ref);
+      let etag: string | undefined;
       try {
-        await bucket.copy(hold, key, { canOverwrite: false });
+        ({ etag } = await bucket.copy(hold, key, { canOverwrite: false }));
       } catch (e) {
         if (!(e instanceof BucketConflictError)) {
           throw e;
         }
-        if (!wasMarked) {
-          // The key held another file before this upload: it stays, and nothing claims it.
-          await bucket.delete(marker);
+        const there = await this._ownTag(bucket, marker, hold, key);
+        if (there === undefined) {
+          // The file of another upload: it stays, and nothing of this one claims it.
+          if (isOwnMark) {
+            await bucket.delete(marker);
+          }
           throw new DirectUploadKeyTakenError();
         }
-        // Moved by a completion before (a repeat), whose file stays as it is.
+        // Moved by another completion of this upload, whose file stays as it is.
+        await this._putMark(bucket, marker, { key, name: ref.name, etag: there });
         await bucket.delete(incoming);
         return undefined;
       }
+      etag = this._tagOf(etag) ?? (await this._tagUnder(bucket, hold, key));
+      await this._putMark(bucket, marker, { key, name: ref.name, etag });
       await bucket.delete(incoming);
       return file;
     } finally {
@@ -267,15 +281,31 @@ class DirectFlow {
   }
 
   /**
-   * A repeat: the file under its key, when the caller's folder has the marker of its move.
-   * @throws {DirectUploadNotFoundError} 404 without the marker or the file.
+   * A repeat: the file under its key, when the caller's folder has the marker of its move and the
+   * marker names this key and this name: the name in the upload id is the client's to change, and
+   * no rule reads it here. The tag tells whose file it is: a key several uploads share may hold the
+   * file of another one by now.
+   * @throws {DirectUploadNotFoundError} 404 without the marker, its tag or the file, or for another
+   * name.
+   * @throws {DirectUploadKeyTakenError} when another file is under the key.
    */
-  private async _moved(call: Call, incoming: string, key: string): Promise<CheckedFile> {
+  private async _moved(
+    call: Call,
+    incoming: string,
+    key: string,
+    ref: UploadRef,
+  ): Promise<CheckedFile> {
     const { bucket } = call;
-    const marker = await this._stat(bucket, `${incoming}${DONE_SUFFIX}`);
-    const info = marker === undefined ? undefined : await this._stat(bucket, key);
+    const known = await this._readMark(bucket, `${incoming}${DONE_SUFFIX}`);
+    // Without a tag (a marker of an older version) nothing tells whose file it is.
+    const tag = this._tagOf(known?.etag);
+    const isKnown = known !== undefined && tag !== undefined && this._isMarkOf(known, key, ref);
+    const info = isKnown ? await this._stat(bucket, key) : undefined;
     if (info === undefined) {
       throw new DirectUploadNotFoundError();
+    }
+    if (this._tagOf(info.etag) !== tag) {
+      throw new DirectUploadKeyTakenError();
     }
     const probe = await this._probe(bucket, key, info);
     return {
@@ -284,6 +314,140 @@ class DirectFlow {
       storedType: fileProber.storedType(info.contentType, probe.mediaType),
       checked: undefined,
     };
+  }
+
+  /** An entity tag to compare: without the mark of a weak one; `undefined` for an empty one. */
+  private _tagOf(etag: string | undefined): string | undefined {
+    const tag = etag?.replace(/^W\//, '');
+    return tag === '' ? undefined : tag;
+  }
+
+  /** Whether a marker is of a completion with this key and this name. */
+  private _isMarkOf(mark: MoveMark, key: string, ref: UploadRef): boolean {
+    return mark.key === key && mark.name === ref.name;
+  }
+
+  /**
+   * The tag of the file under `key` when it is the one of this upload: the tag in the marker, or
+   * else the same bytes as the checked copy (a completion that stopped between its copy and its
+   * marker). `undefined` for the file of another upload.
+   */
+  private async _ownTag(
+    bucket: BucketBase,
+    marker: string,
+    hold: string,
+    key: string,
+  ): Promise<string | undefined> {
+    const known = await this._readMark(bucket, marker);
+    const { etag } = await bucket.stat(key);
+    const tag = this._tagOf(etag);
+    const isOwn =
+      (tag !== undefined && this._tagOf(known?.etag) === tag) ||
+      (await this._isSame(bucket, hold, key));
+    return isOwn ? etag : undefined;
+  }
+
+  /**
+   * Marks the upload as moved to `key`, unless a completion before or at the same moment did.
+   * `true` when this call wrote the marker: only then may it delete it.
+   * @throws {DirectUploadKeyTakenError} when a file no completion of this upload moved is there.
+   * @throws {DirectUploadNotFoundError} when the upload was completed under another name.
+   */
+  private async _mark(
+    bucket: BucketBase,
+    marker: string,
+    key: string,
+    ref: UploadRef,
+  ): Promise<boolean> {
+    let known = await this._readMark(bucket, marker);
+    if (known === undefined && (await this._stat(bucket, key)) === undefined) {
+      try {
+        await this._putMark(bucket, marker, { key, name: ref.name }, false);
+        return true;
+      } catch (e) {
+        if (!(e instanceof BucketConflictError)) {
+          throw e;
+        }
+      }
+    }
+    // The marker is written before the file: a file without one is not of this upload.
+    known ??= await this._readMark(bucket, marker);
+    if (known === undefined) {
+      throw new DirectUploadKeyTakenError();
+    }
+    if (!this._isMarkOf(known, key, ref)) {
+      // This id was completed under another name: it names one file.
+      throw new DirectUploadNotFoundError();
+    }
+    return false;
+  }
+
+  /**
+   * The tag of the file under `key`, for a storage whose copy gives none; `undefined` when it is
+   * not the checked copy any more: the key may be freed and taken by another upload meanwhile. The
+   * tag is read before the bytes, so it is never one of a later file.
+   */
+  private async _tagUnder(
+    bucket: BucketBase,
+    hold: string,
+    key: string,
+  ): Promise<string | undefined> {
+    try {
+      const { etag } = await bucket.stat(key);
+      return (await this._isSame(bucket, hold, key)) ? this._tagOf(etag) : undefined;
+    } catch (e) {
+      if (e instanceof BucketObjectNotFoundError) {
+        return undefined;
+      }
+      throw e;
+    }
+  }
+
+  /** Whether two objects hold the same bytes. */
+  private async _isSame(bucket: BucketBase, one: string, other: string): Promise<boolean> {
+    const [first, second] = await Promise.all([bucket.stat(one), bucket.stat(other)]);
+    if (first.size !== second.size) {
+      return false;
+    }
+    const [a, b] = await Promise.all([this._digest(bucket, one), this._digest(bucket, other)]);
+    return a === b;
+  }
+
+  /** The SHA-256 of an object, read as a stream. */
+  private async _digest(bucket: BucketBase, key: string): Promise<string> {
+    const hash = createHash('sha256');
+    for await (const chunk of (await bucket.get(key)).nodeStream()) {
+      hash.update(chunk as Uint8Array);
+    }
+    return hash.digest('hex');
+  }
+
+  private async _putMark(
+    bucket: BucketBase,
+    marker: string,
+    mark: MoveMark,
+    canOverwrite = true,
+  ): Promise<void> {
+    await bucket.put(marker, JSON.stringify(mark), {
+      contentType: 'application/json',
+      canOverwrite,
+    });
+  }
+
+  /** The content of a marker (empty for one of an older version), or `undefined` without one. */
+  private async _readMark(bucket: BucketBase, marker: string): Promise<MoveMark | undefined> {
+    try {
+      const bytes = await bucket.read(marker, { maxBytes: MARK_MAX_BYTES });
+      return JSON.parse(Buffer.from(bytes).toString('utf8')) as MoveMark;
+    } catch (e) {
+      if (e instanceof BucketObjectNotFoundError) {
+        return undefined;
+      }
+      if (e instanceof SyntaxError) {
+        return {};
+      }
+      throw e;
+    }
   }
 
   /**

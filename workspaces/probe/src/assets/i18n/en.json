@@ -1,5 +1,6 @@
 {
   "leyyo.file.probe.error": {
+    "FileProbeTimeoutError": "The file could not be probed in time",
     "FileTypeMismatchError": "The content of the file is {{detected}}, not {{declared}}"
   }
 }
