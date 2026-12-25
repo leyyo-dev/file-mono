@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11 (2026-12-25)
+
+file: durationSeconds of a video uploaded in chunks is read in every form, through a signed link or a temp file (file-t344, file-t345)
+
 ## 0.1.10 (2026-12-25)
 
 raise the ranges of packages whose newer names are imported

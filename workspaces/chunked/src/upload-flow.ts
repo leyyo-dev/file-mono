@@ -1047,16 +1047,22 @@ class UploadFlow {
       return { storedType, checked: undefined };
     }
     const name = record.metadata['filename'] ?? record.metadata['name'];
+    const whole = chunkAssembler.sourceOf(call, written);
     const source = {
       head: written.head,
       sizeBytes: written.sizeBytes,
       ...(name === undefined ? {} : { name }),
-      ...chunkAssembler.sourceOf(call, written),
+      content: whole.content,
+      location: whole.location,
     };
-    return {
-      storedType,
-      checked: await fileProber.check(content, source, call.route.options.probe ?? {}),
-    };
+    try {
+      return {
+        storedType,
+        checked: await fileProber.check(content, source, call.route.options.probe ?? {}),
+      };
+    } finally {
+      await whole.release();
+    }
   }
 }
 

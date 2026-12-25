@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.35 (2026-12-25)
+
+file: durationSeconds of a video uploaded in chunks is read in every form, through a signed link or a temp file (file-t344, file-t345)
+
 ## 0.2.34 (2026-12-25)
 
 file: direct uploads, scans and markers hold on parallel calls and failures

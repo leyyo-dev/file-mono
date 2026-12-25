@@ -75,9 +75,10 @@ export interface ProbeSource {
   object?: ProbeObject;
   /**
    * A path or a short-lived address ffprobe reads. Needed when the class has a `durationSeconds`
-   * field and the file is a video or an audio file.
+   * field and the file is a video or an audio file; a function is called only then, so a link is
+   * signed or a file written only for a check that reads it.
    */
-  location?: string;
+  location?: string | (() => Promise<string>);
 }
 
 /**

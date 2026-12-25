@@ -87,11 +87,11 @@ const avatar = await fileProber.check<SafeAvatar>(SafeAvatar, {
 });
 ```
 
-| The class has                 | `check` reads                                             | `source` needs        |
-| ----------------------------- | --------------------------------------------------------- | --------------------- |
-| any field                     | the media type (magic bytes), an image's size (header)    | `head`                |
-| `durationSeconds`             | the duration of a video or an audio file (ffprobe)        | `location`            |
-| a field with `@IsVirusFree()` | a scan by `scanners` of `@leyyo/scanner`, into that field | `content` or `object` |
+| The class has                 | `check` reads                                             | `source` needs                  |
+| ----------------------------- | --------------------------------------------------------- | ------------------------------- |
+| any field                     | the media type (magic bytes), an image's size (header)    | `head`                          |
+| `durationSeconds`             | the duration of a video or an audio file (ffprobe)        | `location` (text or a function) |
+| a field with `@IsVirusFree()` | a scan by `scanners` of `@leyyo/scanner`, into that field | `content` or `object`           |
 
 - `@leyyo/scanner` is an optional peer, loaded only when a class asks for a scan; `options.scanner`
   gives another scanner. A class that asks for something the source cannot give is a developer

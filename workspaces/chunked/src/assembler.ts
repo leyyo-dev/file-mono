@@ -1,5 +1,6 @@
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { BaseError, logger } from '@leyyo/core';
@@ -25,6 +26,8 @@ const log = logger.named('leyyo.file.chunked.ChunkAssembler');
 const UNKNOWN_TYPE = 'application/octet-stream';
 /** The largest object S3 copies in one request; a larger one is streamed through the pod. */
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
+/** How long the link ffprobe reads an object of the bucket through stays valid. */
+const PROBE_LINK_SECONDS = 600;
 
 /** Where an upload is put together: its uploader, the form of its route and its key. */
 export interface AssemblyTarget {
@@ -52,8 +55,10 @@ export interface Written {
 
 /** What the content rules read: the whole content and a location for ffprobe. */
 interface ContentSource {
-  content?: Uint8Array | (() => Promise<Uint8Array> | AsyncIterable<Uint8Array>);
-  location?: string;
+  content: Uint8Array | (() => Promise<Uint8Array> | AsyncIterable<Uint8Array>);
+  location: string | (() => Promise<string>);
+  /** Removes the temp file `location` wrote, if it did. */
+  release(): Promise<void>;
 }
 
 /**
@@ -142,18 +147,47 @@ class ChunkAssembler {
     return this.declaredTypeOf(metadata) ?? UNKNOWN_TYPE;
   }
 
-  /** The whole content and a location for ffprobe, by the form of the file. */
+  /**
+   * The whole content and a location for ffprobe, by the form of the file: the temp file of
+   * `path`, a short-lived link of the bucket; a file in memory and an object of a bucket without
+   * links are written to a temp file when ffprobe asks, which `release` removes.
+   */
   sourceOf(target: AssemblyTarget, written: Written): ContentSource {
-    if (written.bytes !== undefined) {
-      return { content: written.bytes };
-    }
-    if (written.path !== undefined) {
-      const path = written.path;
-      return { content: () => this._fileChunks(path), location: path };
+    const { bytes, path } = written;
+    if (path !== undefined) {
+      return {
+        content: () => this._fileChunks(path),
+        location: path,
+        release: () => Promise.resolve(),
+      };
     }
     const key = written.key ?? '';
     const bucket = target.uploader.target;
-    return { content: () => this._bucketChunks(bucket, key) };
+    const temp = uploadFiles.newPath(target.uploader.settings.tempDir);
+    const release = async (): Promise<void> => {
+      try {
+        await rm(temp, { force: true });
+      } catch (e) {
+        // The sweep of the next start removes it.
+        log.warn('a temp file of a probe could not be removed', { error: e });
+      }
+    };
+    if (bytes !== undefined) {
+      return {
+        content: bytes,
+        location: () => this._toTemp(temp, Readable.from([bytes])),
+        release,
+      };
+    }
+    const content = (): AsyncIterable<Uint8Array> => this._bucketChunks(bucket, key);
+    return {
+      content,
+      location: () =>
+        bucket.hasLinks
+          ? bucket.signUrl(key, { expiresInSeconds: PROBE_LINK_SECONDS })
+          : this._toTemp(temp, Readable.from(content(), { objectMode: false })),
+      release,
+    };
   }
 
   /** The whole content as a stream, for `save` of a file hook. */
@@ -231,6 +265,13 @@ class ChunkAssembler {
     if (written.stagedKey !== undefined && written.isNative === true) {
       await this.cleanUp(target, { ...written, isNative: false }, true);
     }
+  }
+
+  /** Writes a stream to a new temp file of mode 0600; its path. */
+  private async _toTemp(path: string, from: Readable): Promise<string> {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await pipeline(from, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+    return path;
   }
 
   /** Fills one destination buffer without retaining or concatenating the uploaded chunks. */

@@ -395,6 +395,11 @@ handler's call ends unless it was moved. The files a crashed process left in `te
 removed when the uploader opens after the restart (`uploadFiles.sweep`), as the server removes
 those of its multipart uploads.
 
+A `durationSeconds` field in the content rules is read by ffprobe, in every form: an object in a
+bucket through a signed link of 10 minutes (file-t344), and a file in memory, or in a bucket
+without links (`bucket.hasLinks`), from a temp file in `tempDir` that is removed after the check
+(file-t345). A bucket without links therefore needs room in `tempDir` for the largest video.
+
 ## Through a file hook
 
 With `.hook('main')` every finished file becomes a `newly` file of the file service behind the

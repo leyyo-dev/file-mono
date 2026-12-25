@@ -252,7 +252,11 @@ class FileProberImpl implements FileProber {
           'The class asks for durationSeconds: give the location of the file',
         );
       }
-      const video = await this.video(source.location, options);
+      const { location } = source;
+      const video = await this.video(
+        typeof location === 'string' ? location : await location(),
+        options,
+      );
       Object.assign(input, video);
     }
     const scanFields = fields.filter((i) => asksScan(i.validators)).map((i) => i.name);
