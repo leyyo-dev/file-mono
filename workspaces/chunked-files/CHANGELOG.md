@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15 (2026-12-26)
+
+file-chunked-files: needs file-chunked 0.2.37 for createChunkDigest
+
 ## 0.1.14 (2026-12-26)
 
 file-chunked: the digest of a chunk is a CRC-32, not a SHA-256 (nvl-1056, file-t346)
