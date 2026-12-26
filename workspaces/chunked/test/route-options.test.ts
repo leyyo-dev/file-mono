@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
-import { config, DeveloperError, Output, provider } from '@leyyo/core';
+import { config, DeveloperError, Output, provider, registry } from '@leyyo/core';
 import { testTool } from '@leyyo/core/testing';
 import { BodyLimit, routesOf } from '@leyyo/common-http';
 import { Controller, httpServer } from '@leyyo/server';
@@ -131,6 +131,8 @@ describe('the route options of @ChunkedUpload', () => {
           return file;
         }
       }
+      // Held at the import, thrown by the start's check (nvl-1021).
+      registry.check();
       return Above;
     });
     const below = testTool.errorOf(() => {
@@ -141,6 +143,7 @@ describe('the route options of @ChunkedUpload', () => {
           return file;
         }
       }
+      registry.check();
       return Below;
     });
     for (const error of [above, below]) {
