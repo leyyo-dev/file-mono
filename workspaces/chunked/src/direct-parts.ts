@@ -1,4 +1,4 @@
-import type { Hash } from 'node:crypto';
+import type { ChunkDigest } from './chunk-digest.ts';
 import { logger } from '@leyyo/core';
 import type { BucketPart } from '@leyyo/bucket';
 import { ChunkSource } from './chunk-source.ts';
@@ -62,7 +62,7 @@ interface Progress {
   /** The offset of the upload in the store. */
   offsetBytes: number;
   /** The SHA-256 of the bytes of the chunk kept so far. */
-  hash: Hash;
+  hash: ChunkDigest;
 }
 
 /** The part to fill next: its buffer holds the bytes of the store before the chunk. */

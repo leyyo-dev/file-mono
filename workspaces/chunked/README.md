@@ -279,7 +279,7 @@ upload is `uploading` at the offset `write.startBytes`, it keeps `write.part`, m
 its end and remembers the chunk (`chunkStartBytes` as `lastStartBytes`, `digest`), all in one atomic
 change, then drops the chunks the part covers; `false`, with nothing kept, when another call won
 (file-t284). The bytes behind such parts come through `append` with `chunkStartBytes`, or
-`appendStream` with `chunk` (where the client's chunk starts and the running SHA-256 to go on with).
+`appendStream` with `chunk` (where the client's chunk starts and the running digest to go on with, a `ChunkDigest` (CRC-32, `createChunkDigest()`)).
 
 Two optional calls (0.2.7) give the store's clock and its own expiry:
 

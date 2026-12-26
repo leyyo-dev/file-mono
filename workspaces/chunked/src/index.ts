@@ -68,3 +68,5 @@ export { CHUNKED_ANSWER_MAX_BYTES } from './answer-keeper.ts';
 export { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION } from './tus.ts';
 
 export { canRemoveUpload } from './store.ts';
+export { createChunkDigest } from './chunk-digest.ts';
+export type { ChunkDigest } from './chunk-digest.ts';

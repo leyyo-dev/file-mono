@@ -1,4 +1,4 @@
-import type { Hash } from 'node:crypto';
+import type { ChunkDigest } from './chunk-digest.ts';
 import type { ChunkedUploadState } from './chunked-upload-state.ts';
 
 /** A chunked upload as its store keeps it: what was declared, how far it is, who owns it. */
@@ -133,7 +133,7 @@ export interface ChunkStreamWrite {
    * where it starts, kept as `lastStartBytes`, and the SHA-256 of those parts, which the store
    * goes on with, so the digest is that of the whole chunk.
    */
-  readonly chunk?: { readonly startBytes: number; readonly hash: Hash } | undefined;
+  readonly chunk?: { readonly startBytes: number; readonly hash: ChunkDigest } | undefined;
 }
 
 /** What `appendStream` kept of a chunk. */

@@ -1,4 +1,4 @@
-import { createHash, type Hash } from 'node:crypto';
+import { createChunkDigest, type ChunkDigest } from './chunk-digest.ts';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 /**
@@ -10,7 +10,7 @@ const TURN_BYTES = 512 * 1024;
 /** The bytes of one chunk as they arrive, taken a part at a time or handed on as they come. */
 export class ChunkSource {
   private readonly _pieces: AsyncIterator<Uint8Array>;
-  private readonly _hash = createHash('sha256');
+  private readonly _hash = createChunkDigest();
   private _sizeBytes = 0;
   /** What is left of the last piece: the bytes behind a full part. */
   private _left: Uint8Array | undefined;
@@ -23,8 +23,8 @@ export class ChunkSource {
     this._pieces = stream[Symbol.asyncIterator]();
   }
 
-  /** The SHA-256 of the bytes `fill` and `drain` took so far, to go on from. */
-  get hash(): Hash {
+  /** The digest of the bytes `fill` and `drain` took so far, to go on from. */
+  get hash(): ChunkDigest {
     return this._hash.copy();
   }
 

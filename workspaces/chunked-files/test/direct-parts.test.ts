@@ -13,6 +13,7 @@ import { testMatch, testTool } from '@leyyo/core/testing';
 import {
   ChunkedUpload,
   chunkStores,
+  createChunkDigest,
   ChunkedUploader,
   chunkedUploaders,
   type ChunkedFile,
@@ -30,6 +31,9 @@ const TUS = { 'Tus-Resumable': '1.0.0' };
 const CHUNK_TYPE = 'application/offset+octet-stream';
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+/** The digest the flow keeps of a chunk (`lastDigest`, `digest` of a write). */
+const chunkDigestOf = (bytes: Uint8Array): string =>
+  createChunkDigest().update(bytes).digest('hex');
 
 /** Where the chunks wait and the file ends: a store without `appendStream`, and one with it. */
 interface Place {
@@ -220,7 +224,7 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     assert.equal(await bench.waiting(id), 3 * MIB);
     testMatch.like(await bench.store.find(id), {
       lastStartBytes: 0,
-      lastDigest: sha256(file.subarray(0, 8 * MIB)),
+      lastDigest: chunkDigestOf(file.subarray(0, 8 * MIB)),
     });
     assert.equal((await bench.send(id, file, 8 * MIB, 8 * MIB)).status, 200);
     assert.deepEqual(
@@ -284,7 +288,7 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     testMatch.like(await bench.store.find(id), {
       offsetBytes: 8 * MIB,
       lastStartBytes: 0,
-      lastDigest: sha256(file.subarray(0, 8 * MIB)),
+      lastDigest: chunkDigestOf(file.subarray(0, 8 * MIB)),
     });
     assert.equal((await bench.send(id, file, 4 * MIB, 8 * MIB)).status, 200);
     await bench.assertObject(id, file);
@@ -313,7 +317,7 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     // What is kept is remembered as the chunk that came: its digest is that of the bytes kept.
     testMatch.like(await bench.store.find(id), {
       lastStartBytes: 0,
-      lastDigest: sha256(file.subarray(0, arrived)),
+      lastDigest: chunkDigestOf(file.subarray(0, arrived)),
     });
     assert.equal((await bench.send(id, file, 8 * MIB, arrived)).status, 200);
     await bench.assertObject(id, file);
@@ -491,7 +495,7 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     assert.equal(appendPart.mock.calls.length, appendStream === undefined ? 1 : 0);
     testMatch.like(await store.find(id), {
       lastStartBytes: 0,
-      lastDigest: sha256(file.subarray(0, 8 * MIB)),
+      lastDigest: chunkDigestOf(file.subarray(0, 8 * MIB)),
     });
     socket.destroy();
     assert.equal((await bench.patch(id, 8 * MIB, file.subarray(8 * MIB))).status, 200);

@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { createChunkDigest } from './chunk-digest.ts';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -485,7 +486,7 @@ class UploadFlow {
     if (bytes.length > limitBytes) {
       throw new ChunkTooLargeError({ limitBytes });
     }
-    const digest = createHash('sha256').update(bytes).digest('hex');
+    const digest = createChunkDigest().update(bytes).digest('hex');
     if (offset !== record.offsetBytes) {
       return this._repeat(call, record, { offset, length: bytes.length, digest });
     }
@@ -624,7 +625,7 @@ class UploadFlow {
     if (result === undefined) {
       // Another call moved the offset first; the stream was not read.
       const bytes = await this._readAll(stream, limitBytes);
-      const digest = createHash('sha256').update(bytes).digest('hex');
+      const digest = createChunkDigest().update(bytes).digest('hex');
       const now = await this._find(call);
       return this._repeat(call, now, { offset, length: bytes.length, digest });
     }

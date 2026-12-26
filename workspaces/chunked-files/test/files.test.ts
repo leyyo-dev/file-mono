@@ -26,6 +26,7 @@ import { BucketMemory } from '@leyyo/bucket/testing';
 import {
   ChunkedUpload,
   chunkStores,
+  createChunkDigest,
   ChunkedUploader,
   chunkedUploaders,
   type ChunkedFile,
@@ -98,6 +99,9 @@ const opened = async (root: string): Promise<FilesChunkStore> => {
 };
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+/** The digest the flow keeps of a chunk (`lastDigest`, `digest` of a write). */
+const chunkDigestOf = (bytes: Uint8Array): string =>
+  createChunkDigest().update(bytes).digest('hex');
 
 type WriteBytes = (
   this: FileHandle,
@@ -292,10 +296,7 @@ describe('the chunk store on the file system', () => {
     assert.equal(first?.sizeBytes, 5);
     assert.equal(first.failure, cut);
     assert.equal(first.isPastLength, false);
-    assert.equal(
-      first.digest,
-      createHash('sha256').update(new Uint8Array(5).fill(1)).digest('hex'),
-    );
+    assert.equal(first.digest, chunkDigestOf(new Uint8Array(5).fill(1)));
     const moved = await store.find(record.id);
     assert.equal(moved?.offsetBytes, 5);
     assert.equal(moved.lastDigest, first.digest);
@@ -565,7 +566,7 @@ describe('the chunk store on the file system', () => {
     assert.equal(written?.sizeBytes, expected.length);
     assert.equal(written.isPastLength, true);
     assert.equal(written.failure, undefined);
-    assert.equal(written.digest, sha256(expected));
+    assert.equal(written.digest, chunkDigestOf(expected));
     assert.equal(sha256(await readAll(store, record.id)), sha256(expected));
     assert.equal((await store.find(record.id))?.offsetBytes, expected.length);
     // About 1,500 pieces: batches, far fewer calls of the file system than pieces.
@@ -601,7 +602,7 @@ describe('the chunk store on the file system', () => {
     });
     assert.equal(written?.failure, full);
     assert.equal(written.sizeBytes, 1000);
-    assert.equal(written.digest, sha256(new Uint8Array(1000).fill(1)));
+    assert.equal(written.digest, chunkDigestOf(new Uint8Array(1000).fill(1)));
     assert.equal(yielded < 10, true, String(yielded));
     assert.equal((await store.find(record.id))?.offsetBytes, 1000);
     assert.deepEqual([...(await readAll(store, record.id))], Array<number>(1000).fill(1));
@@ -637,7 +638,7 @@ describe('the chunk store on the file system', () => {
     });
     assert.equal(written?.sizeBytes, sent.length);
     assert.equal(written.failure, undefined);
-    assert.equal(written.digest, sha256(sent));
+    assert.equal(written.digest, chunkDigestOf(sent));
     assert.equal(handles.writev.mock.calls.length > 0, true);
     assert.equal(sha256(await readAll(store, record.id)), sha256(sent));
   });

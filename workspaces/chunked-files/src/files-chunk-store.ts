@@ -1,4 +1,4 @@
-import { createHash, randomUUID, type Hash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
   mkdir,
@@ -15,6 +15,8 @@ import { join } from 'node:path';
 import { config, DeveloperError, logger } from '@leyyo/core';
 import {
   canRemoveUpload,
+  createChunkDigest,
+  type ChunkDigest,
   type ChunkCompletion,
   type ChunkedUploadAnswer,
   type ChunkedUploadRecord,
@@ -96,7 +98,7 @@ class OpenChunkWriter {
 
   constructor(
     private readonly _handle: FileHandle,
-    private readonly _hash: Hash,
+    private readonly _hash: ChunkDigest,
   ) {}
 
   /** The bytes written so far. */
@@ -533,7 +535,7 @@ class FilesChunkStoreImpl implements FilesChunkStore {
     const { id } = entry.record;
     const path = this._openPath(id, write.startBytes);
     const room = entry.record.lengthBytes - write.startBytes;
-    const hash = write.chunk?.hash ?? createHash('sha256');
+    const hash = write.chunk?.hash ?? createChunkDigest();
     let takenBytes = 0;
     let isPastLength = false;
     let failure: unknown;

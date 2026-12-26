@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.37 (2026-12-26)
+
+file-chunked: the digest of a chunk is a CRC-32, not a SHA-256 (nvl-1056, file-t346)
+
 ## 0.2.35 (2026-12-25)
 
 file: durationSeconds of a video uploaded in chunks is read in every form, through a signed link or a temp file (file-t344, file-t345)

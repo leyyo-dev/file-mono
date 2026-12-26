@@ -110,7 +110,8 @@ putting `@ChunkedUpload({ chunkSizeBytes })` on a method of a controller.
 - **Ids:** 24 random bytes, base64url (192 bits); never in error params or logs.
 - **Offsets:** a chunk is appended with the conditional move of the offset (a write at the
   revision read), so of two calls at one offset one wins. A wrong offset is 409.
-- **Repeats:** the store keeps where the last chunk started and its SHA-256; the same chunk again
+- **Repeats:** the store keeps where the last chunk started and its CRC-32 (a SHA-256 until
+  2026-12-26, below); the same chunk again
   (a lost answer) is answered again without writing it twice, also after the completion, while
   the finished record is kept (`doneKeepMs`, 1 hour). While the upload is being completed the
   repeat is 423; any other chunk after the completion is 409.
@@ -376,7 +377,21 @@ What changed here:
   every part gained 6.5 % (and 50 MiB of RSS) but needed `putPart` to promise that it keeps no
   reference to the bytes, which `@leyyo/bucket` did not say then; it does since 2.0.50, and the
   buffer is reused (below, 2026-12-24).
-- The SHA-256 stays: the repeat check is the design's ("Repeats"), and it costs 3 ms.
+- The SHA-256 stayed then: the repeat check is the design's ("Repeats"), and it cost 3 ms.
+- **The digest of a chunk is a CRC-32 since 2026-12-26** (nvl-1056; decided by proposal, by the
+  session that works the nvl items, not by the user yet). In a profile of 25 chunks of 8 MiB into
+  a folder bucket, the SHA-256 was half of the processor time of the upload (84 of 161 ms); a
+  CRC-32 (`zlib.crc32`) costs 0.27 ms for 8 MiB against 3 ms (Node.js 24, Apple M3 Max). The
+  digest tells the repeat of the last chunk apart from other bytes at the same start and length:
+  only the owner of the upload sends its chunks, so it guards against a client's mistake, never
+  an attacker, and a CRC-32 misses such a mistake once in 2^32. A record kept with a SHA-256 before
+  the update answers a repeat of its last chunk 409 once. The digest is `ChunkDigest`
+  (`createChunkDigest()`), which the stores take in place of a `Hash` of `node:crypto`.
+- Tried and not kept (2026-12-26): parts the size of the route's `chunkSizeBytes` (a multiple of
+  it), so a chunk of that size fills whole parts and the store keeps nothing between chunks: 13
+  against 11 ms a chunk for 8 MiB chunks. `chunkSizeBytes` is the most a chunk may be, not the size
+  a client sends (tus clients pick their own): a client of 8 MiB on a route of 16 MiB would put
+  every byte through the store.
 
 What is left is not in this repository (measured here on a patched copy of `@leyyo/bucket-fs`,
 restored after): the part's hash off the event loop (SHA-256 by `crypto.subtle.digest`, on the
@@ -479,7 +494,7 @@ finds a whole part waiting in the store (a part write failed before) take the st
   is left: two pods in `putPart` of one number at the same moment. The same bytes give the same
   tag; where the storage makes tags at random (S3 with SSE-KMS) the later write makes the
   completion fail, never a wrong object. The cut from the store had that window between two cuts.
-- **A repeat**: every write remembers the start of the client's chunk and the SHA-256 of its bytes
+- **A repeat**: every write remembers the start of the client's chunk and the digest of its bytes
   so far (`chunkStartBytes`, `chunk.hash`), so a repeat of the whole chunk is known (file-t290).
 - **A cut client** keeps what arrived: full parts in the bucket, the rest in the store (file-t288).
 - **A part write that fails or hangs**: its bytes and the rest of the chunk go to the store and the
