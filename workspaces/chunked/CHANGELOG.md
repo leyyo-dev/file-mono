@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.38 (2026-12-26)
+
+file: ChunkedUpload and DirectUpload are method decorators in their types (common-http 2.0.99 types its route decorators by target; nvl-1039)
+
 ## 0.2.37 (2026-12-26)
 
 file-chunked: the digest of a chunk is a CRC-32, not a SHA-256 (nvl-1056, file-t346)

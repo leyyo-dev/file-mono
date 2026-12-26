@@ -239,39 +239,41 @@ function checkAtStart(route: ChunkedRoute): void {
  * the class does not reach these routes).
  * @see https://tus.io/protocols/resumable-upload
  */
-export const ChunkedUpload = def.factory((options: ChunkedUploadOptions): UniversalDecorator => {
-  validateOptions(options);
-  const path = options.path ?? '';
-  const one = `${path}/:uploadId`;
-  // A chunk comes as a stream, so its bytes are kept as they arrive (file-234). The routes read
-  // bodies of at most one chunk, whatever the server's `bodyLimitBytes` (file-254): a chunk is the
-  // raw body of a PATCH, with no framing around it, so no headroom is added.
-  const parts = [
-    Post(path),
-    Options(path),
-    Get(one),
-    Patch(one),
-    Delete(one),
-    Options(one),
-    Input('unknown'),
-    StreamBody(),
-    BodyLimit(options.chunkSizeBytes),
-  ];
-  return (value, context) => {
-    const route: ChunkedRoute = {
-      options,
-      uploader: options.uploader ?? CHUNKED_UPLOADER_DEFAULT_NAME,
-      maxSizeBytes: options.maxSizeBytes ?? CHUNKED_MAX_SIZE_BYTES,
-      owner: options.owner ?? ownerOfClaims,
-      member: String(context.name),
-      check: () => {
-        checkAtStart(route);
-      },
+export const ChunkedUpload = def.factory(
+  (options: ChunkedUploadOptions): UniversalDecorator<'method'> => {
+    validateOptions(options);
+    const path = options.path ?? '';
+    const one = `${path}/:uploadId`;
+    // A chunk comes as a stream, so its bytes are kept as they arrive (file-234). The routes read
+    // bodies of at most one chunk, whatever the server's `bodyLimitBytes` (file-254): a chunk is the
+    // raw body of a PATCH, with no framing around it, so no headroom is added.
+    const parts = [
+      Post(path),
+      Options(path),
+      Get(one),
+      Patch(one),
+      Delete(one),
+      Options(one),
+      Input('unknown'),
+      StreamBody(),
+      BodyLimit(options.chunkSizeBytes),
+    ];
+    return (value, context) => {
+      const route: ChunkedRoute = {
+        options,
+        uploader: options.uploader ?? CHUNKED_UPLOADER_DEFAULT_NAME,
+        maxSizeBytes: options.maxSizeBytes ?? CHUNKED_MAX_SIZE_BYTES,
+        owner: options.owner ?? ownerOfClaims,
+        member: String(context.name),
+        check: () => {
+          checkAtStart(route);
+        },
+      };
+      for (const part of parts) {
+        part(value, context);
+      }
+      def.decorate(route)(value, context);
+      chunkedUploaders.$leyyo.onStart(route.check);
     };
-    for (const part of parts) {
-      part(value, context);
-    }
-    def.decorate(route)(value, context);
-    chunkedUploaders.$leyyo.onStart(route.check);
-  };
-});
+  },
+);

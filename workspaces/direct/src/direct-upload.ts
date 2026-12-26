@@ -276,24 +276,26 @@ const def = defineInterceptor<DirectRoute>({
  *
  * The method takes no route or `@Input` decorator of its own: the decorator gives them.
  */
-export const DirectUpload = def.factory((options: DirectUploadOptions = {}): UniversalDecorator => {
-  validate(options);
-  const path = options.path ?? '';
-  const parts = [Post(path), Post(`${path}/:uploadId/complete`), Input('unknown')];
-  return (value, context) => {
-    const route: DirectRoute = {
-      options,
-      maxSizeBytes: options.maxSizeBytes ?? DIRECT_MAX_SIZE_BYTES,
-      linkTtlSeconds: options.linkTtlSeconds ?? DIRECT_LINK_TTL_SECONDS,
-      incomingPrefix: options.incomingPrefix ?? DIRECT_INCOMING_PREFIX,
-      keyOf: options.keyOf ?? ((u) => `files/${u.uploadId}`),
-      owner: options.owner ?? ownerOfClaims,
-      member: String(context.name),
+export const DirectUpload = def.factory(
+  (options: DirectUploadOptions = {}): UniversalDecorator<'method'> => {
+    validate(options);
+    const path = options.path ?? '';
+    const parts = [Post(path), Post(`${path}/:uploadId/complete`), Input('unknown')];
+    return (value, context) => {
+      const route: DirectRoute = {
+        options,
+        maxSizeBytes: options.maxSizeBytes ?? DIRECT_MAX_SIZE_BYTES,
+        linkTtlSeconds: options.linkTtlSeconds ?? DIRECT_LINK_TTL_SECONDS,
+        incomingPrefix: options.incomingPrefix ?? DIRECT_INCOMING_PREFIX,
+        keyOf: options.keyOf ?? ((u) => `files/${u.uploadId}`),
+        owner: options.owner ?? ownerOfClaims,
+        member: String(context.name),
+      };
+      for (const part of parts) {
+        part(value, context);
+      }
+      def.decorate(route)(value, context);
+      directUploads.$leyyo.add(route);
     };
-    for (const part of parts) {
-      part(value, context);
-    }
-    def.decorate(route)(value, context);
-    directUploads.$leyyo.add(route);
-  };
-});
+  },
+);
