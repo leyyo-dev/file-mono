@@ -1,5 +1,5 @@
 import { ErrorDef, UnprocessableContentError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * The content of a file contradicts the media type its client declared (`declared`): its magic

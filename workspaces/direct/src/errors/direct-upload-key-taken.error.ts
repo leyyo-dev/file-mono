@@ -1,5 +1,5 @@
 import { ConflictError, ErrorDef } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * A completion whose key already holds another file (a `keyOf` that gives a key in use): the file

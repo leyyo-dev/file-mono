@@ -1,5 +1,5 @@
 import { Config, Field } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /** Where the chunk stores on the file system keep their uploads (`FILE_CHUNKED_FILES_*`). */
 @Config(FQN, { prefix: 'FILE_CHUNKED_FILES', onDemand: true })

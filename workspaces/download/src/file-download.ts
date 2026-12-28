@@ -10,7 +10,7 @@ import {
 import { byteRanges, type ByteRange } from './byte-ranges.ts';
 import { DownloadContentMismatchError } from './errors/download-content-mismatch.error.ts';
 import { downloadSources, type DownloadSource } from './download-source.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 import { zipWriter, type ZipEntry } from './zip/zip-writer.ts';
 import type { FileProber } from '@leyyo/file-probe';
 

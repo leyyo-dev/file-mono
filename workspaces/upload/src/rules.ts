@@ -2,6 +2,7 @@ import { defineValidator, type ErrorParams } from '@leyyo/core';
 import { byKind, failOption } from '@leyyo/rule';
 import { mediaTypeMatcher } from './media-type-matcher.ts';
 import type { ImageDimensionsOptions, IsFileNameOptions, MediaTypeInOptions } from './types.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The most characters of a file name by default, the limit of most file systems. */
 export const FILE_NAME_MAX_LENGTH = 255;
@@ -15,9 +16,9 @@ export const RATIO_TOLERANCE = 0.01;
  */
 export const FILE_NAME_PATTERN = '^(?!\\.{1,2}$)[^/\\\\\\u0000-\\u001F\\u007F]+$';
 
-const IS_FILE_NAME = 'leyyo.file.upload.IsFileName';
-const MEDIA_TYPE_IN = 'leyyo.file.upload.MediaTypeIn';
-const IMAGE_DIMENSIONS = 'leyyo.file.upload.ImageDimensions';
+const IS_FILE_NAME = FQN.of('IsFileName');
+const MEDIA_TYPE_IN = FQN.of('MediaTypeIn');
+const IMAGE_DIMENSIONS = FQN.of('ImageDimensions');
 
 /** Whether a text has a control character (C0 or DEL). */
 function hasControl(text: string): boolean {

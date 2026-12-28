@@ -1,5 +1,5 @@
 import { BadRequestError, ErrorDef } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * An `Upload-Metadata` that is not a list of `key base64value` pairs with unique keys, or that

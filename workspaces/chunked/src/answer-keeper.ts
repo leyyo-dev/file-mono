@@ -2,8 +2,9 @@ import { logger } from '@leyyo/core';
 import type { HttpResponseControl } from '@leyyo/server';
 import type { ChunkedRoute } from './chunked-upload.ts';
 import type { ChunkedUploadAnswer } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.AnswerKeeper');
+const log = logger.named(FQN.of('AnswerKeeper'));
 
 /**
  * The largest answer body kept with a finished upload to answer a repeat of its last chunk: 64

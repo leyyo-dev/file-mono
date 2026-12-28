@@ -1,5 +1,5 @@
 import { ContentTooLargeError, ErrorDef } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * An export of more rows than a sheet holds (1,048,576 with the header). Thrown while the file

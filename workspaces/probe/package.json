@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-probe",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "Reads what a file is from its content for the Leyyo platform: the media type from its magic bytes, the size of an image, the duration of a video (ffprobe)",
   "keywords": [
     "leyyo",
@@ -63,7 +63,7 @@
     "image-size": "^2.1.0"
   },
   "peerDependencies": {
-    "@leyyo/core": "^2.0.297",
+    "@leyyo/core": "^2.0.317",
     "@leyyo/file-upload": "^0.1.0",
     "@leyyo/scanner": "^2.0.1"
   },
@@ -73,7 +73,7 @@
     }
   },
   "devDependencies": {
-    "@leyyo/core": "^2.0.144",
+    "@leyyo/core": "^2.0.317",
     "@leyyo/file-upload": "*",
     "@leyyo/test": "^2.0.27",
     "@leyyo/scanner": "^2.0.1",

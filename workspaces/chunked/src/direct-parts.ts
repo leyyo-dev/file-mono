@@ -6,8 +6,9 @@ import type { ChunkedUploader } from './chunked-uploader.ts';
 import { partCutter } from './part-cutter.ts';
 import { StallDeadline } from './stall-deadline.ts';
 import type { ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.DirectParts');
+const log = logger.named(FQN.of('DirectParts'));
 
 /**
  * How long the bytes of a part may gather in memory while the store could write them as they

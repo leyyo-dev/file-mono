@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { byteRanges, type ByteRange, type ByteRanges } from './byte-ranges.ts';
 export type { DownloadItem, DownloadPlaces, DownloadResult } from './download-source.ts';

@@ -1,5 +1,5 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * No chunked upload has the id of the address: it never existed, expired, was terminated, failed

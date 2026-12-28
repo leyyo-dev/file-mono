@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 import './literals.ts';
 
 export type { FileLookup, FileRef, FileRefWrap, FileWrap } from '@leyyo/file-types';

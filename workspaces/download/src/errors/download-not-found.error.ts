@@ -1,5 +1,5 @@
 import { ErrorDef, NotFoundError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * The file a download names is not there: the file service has no file of the id, or the bucket

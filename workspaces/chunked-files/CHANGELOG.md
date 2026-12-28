@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16 (2026-12-28)
+
+the leyyo files stand in src/leyyo/ and names are FQN.of (fil.2); the system files are the ones every repository shares (tol.3.1); every lint rule of leyyo is on
+
 ## 0.1.15 (2026-12-26)
 
 file-chunked-files: needs file-chunked 0.2.37 for createChunkDigest

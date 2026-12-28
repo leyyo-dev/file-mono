@@ -1,7 +1,7 @@
 import { callLanguage, defineInterceptor, DeveloperError, type HandlerContext } from '@leyyo/core';
 import { fileNames } from '@leyyo/file';
 import { HTTP_RESPONSE, httpDownload } from '@leyyo/server';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 import { CsvFormat } from './csv-format.ts';
 import type { ExportCell, ExportColumn, ExportFormat } from './export-format.ts';
 

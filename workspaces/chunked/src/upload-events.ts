@@ -5,8 +5,9 @@ import type { ChunkedFileForm } from './chunked-file-form.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
 import { chunkedMetrics } from './metrics.ts';
 import type { ChunkedUploadRecord } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.UploadEvents');
+const log = logger.named(FQN.of('UploadEvents'));
 
 /** An upload session that opened: its creation (`POST`) was stored. */
 export interface ChunkedUploadCreated {

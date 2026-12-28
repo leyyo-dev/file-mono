@@ -6,6 +6,7 @@ import {
   testResets,
 } from '@leyyo/core';
 import type { FileHook, FileHookSetup } from './file-hook.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The default name of a file hook (`FILE_HOOK_DEFAULT_NAME`). */
 const DEFAULT_NAME = 'main';
@@ -16,7 +17,7 @@ const DEFAULT_NAME = 'main';
  */
 export const FILE_HOOKS_KEY = '@leyyo/file/hooks';
 
-const log = logger.named('leyyo.file.FileHooks');
+const log = logger.named(FQN.of('FileHooks'));
 
 /** The file hooks of the process, by name. */
 export interface FileHookPool {

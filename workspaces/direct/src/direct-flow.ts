@@ -16,8 +16,9 @@ import { DirectUploadInvalidError } from './errors/direct-upload-invalid.error.t
 import { DirectUploadNotFoundError } from './errors/direct-upload-not-found.error.ts';
 import { DirectUploadKeyTakenError } from './errors/direct-upload-key-taken.error.ts';
 import { DirectUploadTooLargeError } from './errors/direct-upload-too-large.error.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.direct.DirectFlow');
+const log = logger.named(FQN.of('DirectFlow'));
 
 /** The random part of an upload id: 24 bytes, base64url (192 bits). */
 const ID = /^[A-Za-z0-9_-]{32}$/;

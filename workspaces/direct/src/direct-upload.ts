@@ -14,7 +14,7 @@ import { fileHooks, type FileLookup } from '@leyyo/file';
 import type { ProbeCheckOptions } from '@leyyo/file-probe';
 import type { FileProbe } from '@leyyo/file-upload';
 import { directFlow } from './direct-flow.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 
 /** The largest upload by default: 1 GiB (`maxSizeBytes`). */
 export const DIRECT_MAX_SIZE_BYTES = 1_073_741_824;

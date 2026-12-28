@@ -1,8 +1,9 @@
 import { DeveloperError, logger } from '@leyyo/core';
 import type { ChunkedUploader } from './chunked-uploader.ts';
 import type { ClaimRenewal } from './stall-deadline.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.ClaimKeeper');
+const log = logger.named(FQN.of('ClaimKeeper'));
 
 /**
  * Keeps the completion claim of an upload while its completion makes progress: each renewal moves

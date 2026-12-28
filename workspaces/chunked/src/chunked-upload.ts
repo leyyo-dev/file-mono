@@ -18,7 +18,7 @@ import {
 } from './chunked-file-form.ts';
 import type { ChunkedUploadInfo } from './chunked-file.ts';
 import { CHUNKED_UPLOADER_DEFAULT_NAME, chunkedUploaders } from './chunked-uploader.ts';
-import { FQN } from './namespace.ts';
+import { FQN } from './leyyo/namespace.ts';
 import { uploadFlow } from './upload-flow.ts';
 
 export { CHUNKED_BUFFER_MAX_BYTES } from './chunked-file-form.ts';

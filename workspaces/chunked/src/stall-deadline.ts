@@ -1,8 +1,9 @@
 import { DeveloperError, logger } from '@leyyo/core';
 import { ChunkedUploadBusyError } from './errors/chunked-upload-busy.error.ts';
 import { ChunkedUploadStalledError } from './errors/chunked-upload-stalled.error.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.StallDeadline');
+const log = logger.named(FQN.of('StallDeadline'));
 
 /** How a deadline keeps the completion claim of its upload while the assembly makes progress. */
 export interface ClaimRenewal {

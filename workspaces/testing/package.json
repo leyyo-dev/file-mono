@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-testing",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "The shared tests of the chunked upload stores of the Leyyo platform, on Vitest (chunkedUploadSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
@@ -58,7 +58,7 @@
   },
   "peerDependencies": {
     "@leyyo/bucket": "^2.0.43",
-    "@leyyo/core": "^2.0.185",
+    "@leyyo/core": "^2.0.317",
     "@leyyo/file-chunked": "^0.2.33",
     "@leyyo/file-upload": "^0.1.0",
     "@leyyo/server": "^2.0.93",
@@ -66,7 +66,7 @@
   },
   "devDependencies": {
     "@leyyo/bucket": "^2.0.43",
-    "@leyyo/core": "^2.0.185",
+    "@leyyo/core": "^2.0.317",
     "@leyyo/file-chunked": "*",
     "@leyyo/file-upload": "*",
     "@leyyo/server": "^2.0.93",

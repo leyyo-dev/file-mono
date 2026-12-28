@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.39 (2026-12-28)
+
+the leyyo files stand in src/leyyo/ and names are FQN.of (fil.2); the system files are the ones every repository shares (tol.3.1); every lint rule of leyyo is on
+
 ## 0.2.38 (2026-12-26)
 
 file: ChunkedUpload and DirectUpload are method decorators in their types (common-http 2.0.99 types its route decorators by target; nvl-1039)

@@ -1,5 +1,5 @@
 import { ErrorDef, UnsupportedMediaTypeError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * A chunk not sent as `application/offset+octet-stream`.

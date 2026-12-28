@@ -8,8 +8,9 @@ import { ChunkedUploadNotFoundError } from './errors/chunked-upload-not-found.er
 import { StallDeadline } from './stall-deadline.ts';
 import { stagedKey } from './staged-key.ts';
 import type { ChunkPart, ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.PartCutter');
+const log = logger.named(FQN.of('PartCutter'));
 
 /** The smallest part of native parts, also where the driver takes smaller ones (Azure, GCS). */
 const MIN_PART_BYTES = 5 * 1024 * 1024;

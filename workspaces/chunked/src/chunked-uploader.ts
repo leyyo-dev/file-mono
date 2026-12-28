@@ -22,8 +22,9 @@ import {
   type ChunkedUploadEvents,
   type ChunkedUploadListener,
 } from './upload-events.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.ChunkedUploader');
+const log = logger.named(FQN.of('ChunkedUploader'));
 
 /** The package of the pool, for the attach checks. */
 const OWNER = '@leyyo/file-chunked';

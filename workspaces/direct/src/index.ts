@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export type { DirectUploadLink, DirectUploadRequest } from '@leyyo/file-types';
 export {

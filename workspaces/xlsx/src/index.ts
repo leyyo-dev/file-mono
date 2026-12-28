@@ -1,4 +1,4 @@
-import './guard.ts';
+import './leyyo/guard.ts';
 
 export { XlsxRowLimitError } from './errors/xlsx-row-limit.error.ts';
 export {

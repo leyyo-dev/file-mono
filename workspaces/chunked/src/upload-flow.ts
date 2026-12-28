@@ -48,8 +48,9 @@ import type {
 import { CHUNK_MEDIA_TYPE, TUS_EXTENSIONS, TUS_VERSION, tusHeaders } from './tus.ts';
 import { stagedKey } from './staged-key.ts';
 import { uploadEvents } from './upload-events.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.UploadFlow');
+const log = logger.named(FQN.of('UploadFlow'));
 
 /**
  * How long `settle` waits for a chunk to start after the last one ended: a chunk cut by the stop

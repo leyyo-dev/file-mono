@@ -1,5 +1,5 @@
 import { ErrorDef, PreconditionFailedError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * A request without `Tus-Resumable: 1.0.0`; the answer names the versions the server speaks

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-types",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "File types of the Leyyo platform, for Node.js and front ends alike: the ref an entity keeps of a file, its lookup and its wrap",
   "keywords": [
     "leyyo",

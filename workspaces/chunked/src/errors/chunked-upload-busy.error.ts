@@ -1,5 +1,5 @@
 import { ErrorDef, LockedError } from '@leyyo/core';
-import { FQN } from '../namespace.ts';
+import { FQN } from '../leyyo/namespace.ts';
 
 /**
  * The upload is being put together and checked by another call (its last chunk arrived twice at

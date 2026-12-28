@@ -19,8 +19,9 @@ import { partCutter } from './part-cutter.ts';
 import { StallDeadline } from './stall-deadline.ts';
 import { stagedKey } from './staged-key.ts';
 import type { ChunkedUploadRecord } from './store.ts';
+import { FQN } from './leyyo/namespace.ts';
 
-const log = logger.named('leyyo.file.chunked.ChunkAssembler');
+const log = logger.named(FQN.of('ChunkAssembler'));
 
 /** The media type of a file whose type was not declared. */
 const UNKNOWN_TYPE = 'application/octet-stream';

@@ -44,7 +44,7 @@ nothing a CI runs needs it.
 
 English, JSDoc on every export, `.ts` extensions in relative imports, `import type`, full
 strictness, no `any`, standard TC39 decorators, `@leyyo/core` imported first. FQNs come from each
-package's `src/namespace.ts` (`leyyo.file.chunked` for `@leyyo/file-chunked`), never typed by hand:
+package's `src/leyyo/namespace.ts` (`leyyo.file.chunked` for `@leyyo/file-chunked`), never typed by hand:
 `@ErrorDef(FQN, { ... })` adds the class name, `FQN.of('X')` names anything else. The validators
 of `@leyyo/file-upload` and the keys of `@leyyo/file-probe` keep their `leyyo.bucket.*` names
 from leyyo/bucket-mono, where they were made.
