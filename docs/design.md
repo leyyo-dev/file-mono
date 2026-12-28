@@ -470,7 +470,7 @@ What is left is structural, and not a cut of a line:
   answers external memory with full collections. The part buffer no longer adds to them; how many
   collections are left was not counted on the new bucket (`--trace-gc` was not run today).
 - Against tus's own server (14–16 ms per chunk in the comparison) nothing was measured today; the
-  comparison lives in leyyo/nest-vs-leyyo-mono.
+  comparison lives in leyyo/vs-nest-mono.
 
 #### The parts of a chunk go straight to the bucket (2026-12-24)
 
