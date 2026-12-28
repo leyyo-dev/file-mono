@@ -1,7 +1,7 @@
 import { afterEach, describe, test } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { runtimeInfo } from '@leyyo/core';
-import { fileNames, FILE_NAME_MAX_LENGTH } from '@leyyo/file';
+import { fileNames, DOWNLOAD_NAME_MAX_LENGTH } from '@leyyo/file';
 
 const NOW = new Date('2026-11-27T14:30:05.123Z');
 
@@ -32,7 +32,7 @@ describe('fileNames', () => {
     assert.equal(fileNames.clean('...hidden'), 'hidden');
     assert.equal(fileNames.clean('..'), undefined);
     const long = fileNames.clean(`${'ç'.repeat(300)}.xlsx`) ?? '';
-    assert.equal(Array.from(long).length, FILE_NAME_MAX_LENGTH);
+    assert.equal(Array.from(long).length, DOWNLOAD_NAME_MAX_LENGTH);
     assert.ok(long.endsWith('.xlsx'));
   });
 
@@ -51,7 +51,7 @@ describe('fileNames', () => {
     const set = new Set<string>();
     fileNames.unique(long, set);
     const second = fileNames.unique(long, set);
-    assert.equal(second.length, FILE_NAME_MAX_LENGTH);
+    assert.equal(second.length, DOWNLOAD_NAME_MAX_LENGTH);
     assert.ok(second.endsWith(' (2).png'));
   });
 });

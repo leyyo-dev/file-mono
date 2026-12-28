@@ -18,7 +18,10 @@ export interface FileProbe {
 
 /** Options of `@IsFileName`. */
 export interface IsFileNameOptions {
-  /** The most characters (code points); 255 by default, the limit of most file systems. */
+  /**
+   * The most characters (code points); 255 by default. A name is never above 255 bytes in UTF-8, the
+   * limit of most file systems, whatever this says.
+   */
   maxLength?: number;
 }
 

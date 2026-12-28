@@ -136,7 +136,7 @@ chunk. It needs a `@leyyo/server` that keeps cut chunks (the release after 2.0.7
 drops a cut chunk whole and the client sends it again.
 
 The type of the answer is the method's: `@Output(BikePhotoDto)`, or its return type recorded by
-`leyyo gen` (which reads the routes and the `@Input` that `@ChunkedUpload` adds, so the method
+`leyyo extract` (which reads the routes and the `@Input` that `@ChunkedUpload` adds, so the method
 needs no route decorator of its own). Only the answer of the completion is checked against it; the
 other steps answer with headers and no body and are never checked (`ANSWERS_STEPS_TAG` of
 `@leyyo/core`), so `@Output(BikePhotoDto)` needs no `| undefined` (file-t167).

@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-testing",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "The shared tests of the chunked upload stores of the Leyyo platform, on Vitest (chunkedUploadSuite): a dev dependency of their tests, never of production code",
   "keywords": [
     "leyyo",
@@ -41,7 +41,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -58,18 +58,18 @@
   },
   "peerDependencies": {
     "@leyyo/bucket": "^2.0.43",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/file-chunked": "^0.2.33",
     "@leyyo/file-upload": "^0.1.0",
-    "@leyyo/server": "^2.0.93",
+    "@leyyo/server": "^2.0.170",
     "vitest": "^5.0.0"
   },
   "devDependencies": {
     "@leyyo/bucket": "^2.0.43",
-    "@leyyo/core": "^2.0.317",
+    "@leyyo/core": "^2.0.321",
     "@leyyo/file-chunked": "*",
     "@leyyo/file-upload": "*",
-    "@leyyo/server": "^2.0.93",
+    "@leyyo/server": "^2.0.170",
     "@leyyo/test": "^2.0.28"
   }
 }

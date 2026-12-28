@@ -1,8 +1,8 @@
 import { runtimeInfo } from '@leyyo/core';
 import { mediaTypes } from './media-types.ts';
 
-/** The longest file name a download gets, in characters, its extension included. */
-export const FILE_NAME_MAX_LENGTH = 200;
+/** Where the name of a download is cut, in characters, its extension included. */
+export const DOWNLOAD_NAME_MAX_LENGTH = 200;
 
 /** The service part of a made name when the application has no package name. */
 const FALLBACK_SERVICE = 'download';
@@ -113,7 +113,7 @@ class FileNamesImpl implements FileNames {
       const suffix = ` (${String(count)})${extension}`;
       candidate =
         Array.from(stem)
-          .slice(0, FILE_NAME_MAX_LENGTH - suffix.length)
+          .slice(0, DOWNLOAD_NAME_MAX_LENGTH - suffix.length)
           .join('') + suffix;
     }
     taken.add(candidate.toLowerCase());
@@ -135,14 +135,14 @@ class FileNamesImpl implements FileNames {
     );
   }
 
-  /** At most `FILE_NAME_MAX_LENGTH` characters, cut in the stem so the extension stays. */
+  /** At most `DOWNLOAD_NAME_MAX_LENGTH` characters, cut in the stem so the extension stays. */
   private _limit(name: string): string {
     const chars = Array.from(name);
-    if (chars.length <= FILE_NAME_MAX_LENGTH) {
+    if (chars.length <= DOWNLOAD_NAME_MAX_LENGTH) {
       return name;
     }
     const extension = EXTENSION.exec(name)?.[0] ?? '';
-    return chars.slice(0, FILE_NAME_MAX_LENGTH - extension.length).join('') + extension;
+    return chars.slice(0, DOWNLOAD_NAME_MAX_LENGTH - extension.length).join('') + extension;
   }
 }
 

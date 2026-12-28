@@ -1,7 +1,7 @@
 import './leyyo/guard.ts';
 
 export {
-  FILE_NAME_MAX_LENGTH,
+  UPLOAD_NAME_MAX_LENGTH,
   FILE_NAME_PATTERN,
   ImageDimensions,
   IsFileName,

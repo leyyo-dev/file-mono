@@ -7,7 +7,8 @@ export interface ExportColumn<T = Record<string, unknown>> {
   readonly key: string;
   /**
    * The header text: fixed, or in the caller's language (`callLanguage.locale` of the call), e.g.
-   * a text of the application's catalog: `(locale) => texts.of('shop.Order', 'total', locale)`.
+   * a text of the application's catalog, `i18n` of `@leyyo/common-i18n`:
+   * `(locale) => i18n.show('shop.Order', 'total', { language: locale })`.
    * The key itself when missing.
    */
   readonly header?: string | ((locale: string) => string);

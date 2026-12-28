@@ -7,7 +7,7 @@ export { FILE_HOOK_DEFAULT_NAME, FileHook, FileHookSetup } from './file-hook.ts'
 export { FILE_HOOKS_KEY, fileHooks, type FileHookPool } from './file-hooks.ts';
 export { FileStateItems, type FileState } from './file-state.ts';
 export {
-  FILE_NAME_MAX_LENGTH,
+  DOWNLOAD_NAME_MAX_LENGTH,
   fileNames,
   type FileNameSources,
   type FileNames,

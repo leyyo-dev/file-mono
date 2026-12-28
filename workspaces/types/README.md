@@ -57,4 +57,4 @@ const keep: FileRef = { id: 'f1' };
   never makes one (file-t82), and keeps one only in the answer of a chunked upload kept for a repeat
   of its last chunk, unless the route sets `shouldKeepAnswer: false` (file-t126).
 - The FQNs are under `leyyo.file` (`leyyo.file.FileLookup`), in `src/assets/leyyo/types.json`
-  (`leyyo gen -w types`).
+  (`leyyo extract -w types`).

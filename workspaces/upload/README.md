@@ -75,11 +75,11 @@ class AvatarContent {
 }
 ```
 
-| Validator          | Checks                                                                                                                                       |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@IsFileName()`    | 1 to `maxLength` characters (code points, 255 by default), no `/`, `\` or control characters, never `.` or `..`; it gives its JSON Schema    |
-| `@MediaTypeIn()`   | `allow` and `ban` lists with wildcards (`image/*`, `*/*`); a banned type fails also when it is allowed; parameters and the case are ignored  |
-| `@ImageDimensions` | on `{ width, height }` (a field or a class): `width`, `height`, their minimums and maximums, `maxPixels`, `ratio` with `ratioTolerance` (1%) |
+| Validator          | Checks                                                                                                                                                                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@IsFileName()`    | a name every system can write: 1 to `maxLength` characters (code points, 255 by default) and at most 255 bytes, none of `/ \ < > : " ? *`, no pipe or control characters, no space or dot at the end, no Windows device name (`CON`, `nul.txt`) (bucket-t392); it gives its JSON Schema |
+| `@MediaTypeIn()`   | `allow` and `ban` lists with wildcards (`image/*`, `*/*`); a banned type fails also when it is allowed; parameters and the case are ignored                                                                                                                                             |
+| `@ImageDimensions` | on `{ width, height }` (a field or a class): `width`, `height`, their minimums and maximums, `maxPixels`, `ratio` with `ratioTolerance` (1%)                                                                                                                                            |
 
 - Sizes and durations need no validator of their own: `@Min` and `@Max` of `@leyyo/rule-validator`
   on `sizeBytes` and `durationSeconds`.

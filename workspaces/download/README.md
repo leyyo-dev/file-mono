@@ -128,13 +128,14 @@ async photos(input: RepairRef): Promise<FileRef[]> {
 ## Exports
 
 ```ts
+import { i18n } from '@leyyo/common-i18n';
 import { CsvFormat, FileExport } from '@leyyo/file-download';
 import { XlsxFormat } from '@leyyo/file-xlsx';
 
 @Get('/export')
 @FileExport<Order>({
   columns: [
-    { key: 'no', header: (locale) => texts.of('shop.Order', 'no', locale) },
+    { key: 'no', header: (locale) => i18n.show('shop.Order', 'no', { language: locale }) },
     { key: 'total', header: 'Total', value: (o) => o.total.amount },
     { key: 'paidAt', header: 'Paid' },
   ],

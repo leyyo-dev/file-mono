@@ -18,7 +18,7 @@ nothing a CI runs needs it.
 - `@leyyo/file` in `workspaces/base` is the base of the repository (the leyyo `mon.3.11` rule):
   the file hook. `@leyyo/file-types` holds types only, front-end safe (no runtime code, no
   `packageGuard`, neither Node.js nor DOM types), with FQNs under `leyyo.file` recorded in
-  `src/assets/leyyo/types.json` by `leyyo gen -w types`; its only peer is `@leyyo/entity-types`
+  `src/assets/leyyo/types.json` by `leyyo extract -w types`; its only peer is `@leyyo/entity-types`
   (`BaseRef`, `DisplayLookup`, `LookupWrap`). `@leyyo/file-chunked` takes `@leyyo/file` as an optional peer,
   loaded when an uploader has `.hook(...)`.
 - `@leyyo/file-download` takes `@leyyo/bucket` and `@leyyo/file-probe` as optional peers (bucket

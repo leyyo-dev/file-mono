@@ -92,7 +92,7 @@ def.setCallback(async (ctx: HandlerContext, options, call) => {
  * @Get('/export')
  * @FileExport<Order>({
  *   columns: [
- *     { key: 'no', header: (l) => texts.of('shop.Order', 'no', l) },
+ *     { key: 'no', header: (l) => i18n.show('shop.Order', 'no', { language: l }) },
  *     { key: 'total', header: 'Total', value: (o) => o.total.amount },
  *   ],
  *   format: XlsxFormat.create(),

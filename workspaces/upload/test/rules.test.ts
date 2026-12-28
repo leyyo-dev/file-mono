@@ -51,16 +51,40 @@ function wrongOption(
 
 describe('IsFileName', () => {
   test('[bucket-t231] passes plain names, Unicode ones and names with dots', () => {
-    for (const name of ['a.pdf', 'Rapor 2026 (son).docx', 'çağrı.png', '.env', 'a..b', '…']) {
+    for (const name of [
+      'a.pdf',
+      'Rapor 2026 (son).docx',
+      'çağrı.png',
+      '.env',
+      'a..b',
+      '…',
+      'console.log',
+      'com10',
+      ' a',
+    ]) {
       assert.equal(violation(IsFileName(), name), undefined, name);
     }
   });
 
   test('[bucket-t232] fails path separators, control characters, . and .., empty names and other values', () => {
-    const message = 'Must be a file name of 1 to 255 characters, without / or \\';
+    const message =
+      'Must be a file name of 1 to 255 characters, without / \\ < > : " | ? * and not ending with a space or a dot';
     for (const name of ['', '.', '..', '../a', 'a/b', 'a\\b', 'a\u0000b', 'a\nb', 'a\u007fb', 5]) {
       assert.equal(violation(IsFileName(), name), message, String(name));
     }
+  });
+
+  test('[bucket-t392] fails names one system cannot write: reserved characters, an end of space or dot, Windows devices, over 255 bytes', () => {
+    for (const name of ['a:b', 'a<b', 'a>b', 'a"b', 'a|b', 'a?', '*.txt', 'a.', 'a ', 'a. .']) {
+      assert.notEqual(violation(IsFileName(), name), undefined, name);
+    }
+    for (const name of ['CON', 'nul.txt', 'Com1', 'lpt9.tar.gz', 'aux.', 'PRN']) {
+      assert.notEqual(violation(IsFileName(), name), undefined, name);
+    }
+    // 128 letters of two bytes each are 256 bytes, though only 128 characters.
+    assert.equal(violation(IsFileName(), 'ş'.repeat(127)), undefined);
+    assert.notEqual(violation(IsFileName(), 'ş'.repeat(128)), undefined);
+    assert.notEqual(violation(IsFileName({ maxLength: 300 }), 'a'.repeat(256)), undefined);
   });
 
   test('[bucket-t233] counts characters, not UTF-16 units, up to maxLength', () => {
@@ -69,7 +93,7 @@ describe('IsFileName', () => {
     assert.equal(violation(IsFileName({ maxLength: 3 }), '😀😀😀'), undefined);
     assert.equal(
       violation(IsFileName({ maxLength: 3 }), 'abcd'),
-      'Must be a file name of 1 to 3 characters, without / or \\',
+      'Must be a file name of 1 to 3 characters, without / \\ < > : " | ? * and not ending with a space or a dot',
     );
   });
 
@@ -116,6 +140,13 @@ describe('IsFileName', () => {
       'a\\b',
       'a\tb',
       'a\u007fb',
+      'a:b',
+      'a.',
+      'a ',
+      'NUL',
+      'nul.txt',
+      'null',
+      'com0',
     ]) {
       assert.equal(pattern.test(name), violation(IsFileName(), name) === undefined, name);
     }

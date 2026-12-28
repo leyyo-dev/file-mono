@@ -1,6 +1,6 @@
 {
   "name": "@leyyo/file-types",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "File types of the Leyyo platform, for Node.js and front ends alike: the ref an entity keeps of a file, its lookup and its wrap",
   "keywords": [
     "leyyo",
@@ -40,7 +40,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rimraf dist && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');fs.existsSync('src/assets')&&fs.cpSync('src/assets','dist/assets',{recursive:true})\" && leyyo-build manifest",
+    "build": "leyyo build",
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -56,10 +56,10 @@
     "x:type": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@leyyo/entity-types": "^2.0.23"
+    "@leyyo/entity-types": "^2.0.36"
   },
   "devDependencies": {
-    "@leyyo/entity-types": "^2.0.23"
+    "@leyyo/entity-types": "^2.0.36"
   },
   "leyyo": {
     "fqn": "leyyo.file"

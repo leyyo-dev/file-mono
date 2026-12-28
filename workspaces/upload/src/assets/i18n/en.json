@@ -1,6 +1,6 @@
 {
   "leyyo.file.upload.error": {
-    "IsFileName": "Must be a file name of 1 to {{max}} characters, without / or \\",
+    "IsFileName": "Must be a file name of 1 to {{max}} characters, without / \\ < > : \" | ? * and not ending with a space or a dot",
     "MediaTypeIn": "Must be one of the media types {{allowed}}",
     "MediaTypeIn#invalid": "Must be a media type",
     "MediaTypeIn#banned": "Must not be of the media type {{mediaType}}",
