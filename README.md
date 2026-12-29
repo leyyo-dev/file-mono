@@ -12,6 +12,8 @@
 <!-- banner:end -->
 <!-- prettier-ignore-end -->
 
+_Components for resumable file uploads, validation, and content inspection._
+
 # @leyyo/file-mono
 
 File flows of the Leyyo platform over HTTP: chunked, resumable uploads (tus), upload validators,
