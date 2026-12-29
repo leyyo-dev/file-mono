@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18 (2026-12-29)
+
+chunked: a client that stops for 100 ms in a part has its bytes in the store (file-348)
+
 ## 0.1.17 (2026-12-28)
 
 IsFileName stands in file-upload, the name limits of a download and an upload have their own names (common-2286); leyyo build and leyyo extract in place of the build chain and leyyo gen (cli-1087)

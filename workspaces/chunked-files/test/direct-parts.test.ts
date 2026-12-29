@@ -1,7 +1,7 @@
 import { afterEach, describe, onTestFinished, test, vi } from 'vitest';
 import { strict as assert } from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ import {
 import { memoryChunkStore } from '@leyyo/file-chunked/testing';
 import { Controller, httpServer } from '@leyyo/server';
 import { NodeHttpProvider } from '@leyyo/server-node';
-import { ChunkedFiles } from '@leyyo/file-chunked-files';
+import { ChunkedFiles, type FilesChunkStore } from '@leyyo/file-chunked-files';
 
 const MIB = 1024 * 1024;
 /** A native part of the buckets here. */
@@ -499,6 +499,57 @@ describe.each(PLACES)('parts of a chunk straight to the bucket ($label)', (place
     });
     socket.destroy();
     assert.equal((await bench.patch(id, 8 * MIB, file.subarray(8 * MIB))).status, 200);
+    await bench.assertObject(id, file);
+  });
+
+  test('[file-t349] a client that stops in the middle of a part has what it sent in the store while its chunk is still open, and a kill then loses none of it; no offset counts a byte before it is kept', async () => {
+    const bench = await Bench.start(place);
+    const { store } = bench;
+    const file = randomBytes(12 * MIB);
+    const id = await bench.create(file.length);
+    const appendPart = vi.spyOn(store, 'appendPart');
+    // The first part fills; 2 MiB of the second one arrive, then the client is silent.
+    const arrived = PART + 2 * MIB;
+    const socket = bench.open(id, 0, 11 * MIB);
+    socket.write(file.subarray(0, arrived));
+    await vi.waitFor(
+      () => {
+        assert.equal(appendPart.mock.calls.length, 1);
+      },
+      { timeout: 10_000 },
+    );
+    if (store.appendStream !== undefined) {
+      const { folder = '' } = store as FilesChunkStore;
+      const left = await mkdtemp(join(tmpdir(), 'leyyo-direct-kill-'));
+      onTestFinished(() => rm(left, { recursive: true, force: true }));
+      // The folder as a kill at some moment leaves it, opened by the next process.
+      await vi.waitFor(
+        async () => {
+          await rm(left, { recursive: true, force: true });
+          await cp(folder, left, { recursive: true });
+          const name = `killed-${String(++count)}`;
+          ChunkedFiles.create(name).configure({ folder: left }).attach();
+          const restarted = chunkStores.get(name);
+          await restarted.open();
+          assert.equal((await restarted.find(id))?.offsetBytes, arrived);
+          const kept = new Uint8Array(2 * MIB);
+          assert.equal(await restarted.read?.(id, PART, kept), kept.length);
+          assert.equal(sha256(kept), sha256(file.subarray(PART, arrived)));
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+    }
+    // The chunk is still open: the running process has told nobody of the bytes past the part.
+    assert.equal((await store.find(id))?.offsetBytes, PART);
+    socket.write(file.subarray(arrived, 11 * MIB));
+    await vi.waitFor(
+      async () => {
+        assert.equal((await store.find(id))?.offsetBytes, 11 * MIB);
+      },
+      { timeout: 10_000 },
+    );
+    socket.destroy();
+    assert.equal((await bench.patch(id, 11 * MIB, file.subarray(11 * MIB))).status, 200);
     await bench.assertObject(id, file);
   });
 });

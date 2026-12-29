@@ -3,6 +3,7 @@ import { logger } from '@leyyo/core';
 import type { BucketPart } from '@leyyo/bucket';
 import { ChunkSource } from './chunk-source.ts';
 import type { ChunkedUploader } from './chunked-uploader.ts';
+import { GatherLimit } from './gather-limit.ts';
 import { partCutter } from './part-cutter.ts';
 import { StallDeadline } from './stall-deadline.ts';
 import type { ChunkedUploadMultipart, ChunkedUploadRecord } from './store.ts';
@@ -10,12 +11,6 @@ import { FQN } from './leyyo/namespace.ts';
 
 const log = logger.named(FQN.of('DirectParts'));
 
-/**
- * How long the bytes of a part may gather in memory while the store could write them as they
- * arrive (`appendStream`): a client slower than a part in this time goes to the store, so a kill
- * loses at most this much of what it sent and a slow client holds no part of memory.
- */
-const GATHER_MS = 1000;
 /**
  * How long a part may take to reach the bucket before its bytes go to the store instead, for each
  * started 64 MiB of it: `HEAD` and the next chunk of the upload wait for the part.
@@ -216,8 +211,8 @@ class DirectParts {
   }
 
   /**
-   * Fills a part from the chunk. Where the store writes bytes as they arrive, only as long as
-   * `GATHER_MS`; a store that takes a chunk whole would hold more of it in memory.
+   * Fills a part from the chunk. Where the store writes bytes as they arrive, only within
+   * a `GatherLimit`; a store that takes a chunk whole would hold more of it in memory.
    */
   private async _fill(
     uploader: ChunkedUploader,
@@ -228,14 +223,11 @@ class DirectParts {
     if (uploader.store.appendStream === undefined) {
       return source.fill(buffer, at);
     }
-    const late = Promise.withResolvers<undefined>();
-    const timer = setTimeout(() => {
-      late.resolve(undefined);
-    }, GATHER_MS);
+    const limit = new GatherLimit();
     try {
-      return await source.fill(buffer, at, late.promise);
+      return await source.fill(buffer, at, limit);
     } finally {
-      clearTimeout(timer);
+      limit.stop();
     }
   }
 

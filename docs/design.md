@@ -514,6 +514,8 @@ finds a whole part waiting in the store (a part write failed before) take the st
   with `appendStream` they gather for one second at most; a slower client goes to the store, which
   writes them as they arrive, so it also holds no part of memory (file-t293). A store without it (the
   records) lost the whole chunk before and now keeps its full parts.
+  Since 2026-12-29 (file-348) the bytes go to the store also when the client stops for 100 ms in the
+  middle of a part; see "What a kill may lose" below.
 - **Turns of the event loop**: a socket with the bytes ready hands over up to 2 MiB in one turn,
   copied and hashed in it, and a small request waited 2.5–4.2 ms; `ChunkSource.fill` lets other
   work run after each 512 KiB.
@@ -548,6 +550,45 @@ The object of a folder bucket is still written a second time at the completion. 
 their place in one file would save it, but the driver does not know the part size, and a part
 written again would change the bytes under a tag that is already kept; today each write is a file
 named by its tag. Not a small change of `@leyyo/bucket-fs`; not done.
+
+#### What a kill may lose (file-348, 2026-12-29)
+
+The rule: **an offset is told only once its bytes are kept.** The offset of an upload moves in three
+calls only, `append`, `appendStream` and `appendPart`, each after the bytes are in the store or in the
+bucket; `PATCH` answers after them and `HEAD` reads the store (and waits for a chunk this process
+still writes). So a kill never takes back a byte the client was told about; it costs a client bytes
+sent twice, never a wrong file. "Kept" is what the operating system took: nothing is synced to the
+disk, so a power loss of the host is not covered.
+
+What a kill still cost needlessly was a client that had stopped: its bytes waited in memory until
+the second of the gathering was over. `GatherLimit` now ends the gathering
+
+- 100 ms after the last piece (`IDLE_MS`, decided by proposal), so what a client sent before it
+  stopped is in the store while its chunk is still open (file-t349, file-t350);
+- after a second in all (`GATHER_MS`), as before.
+
+Before the first piece of a part only the second counts, since nothing can be lost yet. A timer that
+ran out behind a busy event loop lets the sockets be read first, so a loaded server does not take a
+fast client for one that stopped (file-t351). A client that keeps sending never reaches either limit
+and takes the same path as before: no byte more is written, and the profile below shows no time in
+`GatherLimit`. The rest of a chunk whose client stopped passes the store, which costs that chunk its
+second write.
+
+What is left, on purpose: a client that is still sending when the process is killed sends at most one
+part again (or what it sent in a second, when that is less). Keeping those bytes too means writing
+each one to the folder as it comes and again as a part, the write that file-236 removed. Only a
+bucket that takes a part piece by piece into the part file itself could avoid both; `putPart` takes
+whole parts because S3 does.
+
+**The processor time of a chunk**, read again with `--cpu-prof` on the server of the bench (folder
+store, folder bucket, chunks of 8 MiB, `@leyyo/bucket-fs` 2.0.38, Node.js 24; shares of the main
+thread's busy time, the start of the process included, no measure of speed): the collector 22 %, the
+native code of Node.js without a name 9 %, the start of the part's digest 7 % (`crypto.subtle.digest`
+copies the part before it hashes it on the thread pool), the CRC-32 of the repeat check 3.5 %. The
+code of the two chunked packages is about 9 % together, spread over many functions, `ChunkSource.fill`
+the largest with 2.5 %. There is no line left to cut here: what remains over tus is the shape (the
+part's digest, the second file under a part, the security of the route on every chunk). The copy
+before the digest belongs to `@leyyo/bucket-fs`.
 
 ### Extension points (`prd.2.3`)
 

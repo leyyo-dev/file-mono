@@ -1,5 +1,6 @@
 import { createChunkDigest, type ChunkDigest } from './chunk-digest.ts';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import type { GatherLimit } from './gather-limit.ts';
 
 /**
  * How many bytes `fill` takes before it lets other work of the event loop run: a socket that has
@@ -35,16 +36,17 @@ export class ChunkSource {
 
   /**
    * Fills `into` from `at` on and gives where it stopped: at the end of `into`, or before it when
-   * the bytes ended, their source failed (`rest` throws the failure) or `late` settled first.
+   * the bytes ended, their source failed (`rest` throws the failure) or `limit` was reached first.
    */
-  async fill(into: Uint8Array, at: number, late?: Promise<undefined>): Promise<number> {
+  async fill(into: Uint8Array, at: number, limit?: GatherLimit): Promise<number> {
     let filled = at;
     let turnBytes = 0;
     while (filled < into.length) {
-      const piece = await this._next(late);
+      const piece = await this._next(limit?.reached);
       if (piece === undefined) {
         break;
       }
+      limit?.renew();
       const taken = piece.subarray(0, into.length - filled);
       into.set(taken, filled);
       this._take(taken);

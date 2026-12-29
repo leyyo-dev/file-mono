@@ -103,8 +103,12 @@ expiresAtMs })` writes a chunk into `<start>.<owner>.open` as its bytes arrive a
   (file-t273).
 - **A chunk that fills a native part does not pass the folder** (file-236). The uploader sends its
   parts to the bucket and `appendPart` saves the part and the offset in one `upload.json`
-  (file-t284); only what is left under a part becomes a chunk file (file-t285). A kill loses the part
-  being gathered, at most a second of what the client sent, or being written to the bucket.
+  (file-t284); only what is left under a part becomes a chunk file (file-t285). While the bytes
+  of a part gather in memory, a client that stops for 100 ms, or that needs more than a second for
+  the part, has them written to the folder, and so is the rest of its chunk as it arrives. A kill
+  loses only bytes no answer has counted: at most the part being gathered from a client that is still
+  sending, or being written to the bucket. The bytes of a client that had stopped are kept
+  (file-t349).
 - `done` uploads keep only their record, with the answer of their completion, until `doneKeepMs`;
   the sweep of the uploader removes them with the expired ones.
 - A chunk is one file, so the store's `maxChunkBytes` is 1 GiB; the body the server reads into

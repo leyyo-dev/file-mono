@@ -186,10 +186,13 @@ while they arrive, so the file is never copied a second time at the end (file-t1
   (file-t285), whatever the chunk size (file-t294).
 - The store takes a chunk first, and the parts are cut from it (`keepPart`), when the chunk fills
   no part, has no `Content-Length`, or a part could not be written before. The same for a client
-  that needs more than a second for a part, where the store writes bytes as they arrive
-  (`appendStream`), so a slow client holds no part of memory (file-t293).
-- A killed process loses the bytes of the part it was gathering or writing, at most one part; the
-  client sends them again from the offset `HEAD` answers (file-t286).
+  that needs more than a second for a part, or that stops for 100 ms in the middle of one, where the
+  store writes bytes as they arrive (`appendStream`), so a slow client holds no part of memory
+  (file-t293) and one that stopped has what it sent in the store (file-t349).
+- An offset is told only once its bytes are in the store or in the bucket, so a killed process never
+  takes back a byte an answer counted. It loses at most the part it was gathering from a client that
+  was still sending, or writing; the client sends it again from the offset `HEAD` answers
+  (file-t286).
 - The parts of an upload are read into one buffer of the part size, its own: `putPart` keeps no
   reference to the bytes once it settles (`@leyyo/bucket` 2.0.50), so the next part fills it
   again. An upload in flight therefore holds one part of memory (5 MiB for files up to 48.8 GiB)
